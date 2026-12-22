@@ -89,7 +89,7 @@
     const s = $('status');
     if (agent.mode === 'offline') {
       s.className = 'err';
-      s.textContent = `Offline wanderer (AI unavailable: ${agent.error}). Start server.js with ANTHROPIC_API_KEY set.`;
+      s.textContent = `Offline wanderer (AI unavailable: ${agent.error}). Run "ollama serve", then "node server.js".`;
     } else {
       s.className = '';
       s.textContent = agent.pending ? 'Thinking…' : 'Living.';
