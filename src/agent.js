@@ -20,6 +20,9 @@ export async function decide(agent, sim) {
   agent.pending = true;
   agent.lastAsk = sim.tick;
   const state = snapshot(sim);
+  // Perceptions up to here are the ones this request is about. Anything delivered
+  // while we wait must survive for the next decision.
+  const seen = sim.perceptions.length;
   try {
     const res = await fetch('/decide', {
       method: 'POST',
@@ -37,7 +40,7 @@ export async function decide(agent, sim) {
     agent.mode = 'offline';
     applyDecision(sim, offlinePolicy(sim));
   } finally {
-    sim.perceptions = [];
+    sim.perceptions = sim.perceptions.slice(seen);
     agent.pending = false;
   }
 }
