@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createSim, step, enqueueAction, queuePerception, updateAwareness, findPath,
   validateAction, snapshot, sendUserMessage, findObject, ACTION_START_DELAY,
-  PERCEPTION_DELAY, AWARE_RATE, CABIN, remember, MEMORY_LIMIT, MEMORY_IN_SNAPSHOT,
+  PERCEPTION_DELAY, AWARE_RATE, CABIN, remember, MEMORY_LIMIT, MEMORY_IN_SNAPSHOT, createWorld,
 } from '../src/sim.js';
 
 test('awareness grows faster the longer focus lasts (compounding)', () => {
@@ -104,6 +104,17 @@ test('validateAction rejects malformed actions and keeps valid ones', () => {
   assert.deepEqual(validateAction({ type: 'move', target: 'tree3' }), { type: 'move', target: 'tree3' });
   assert.deepEqual(validateAction({ type: 'rest', ticks: 4 }), { type: 'rest', ticks: 4 });
   assert.equal(validateAction({ type: 'focus' }), null);
+});
+
+test('the same seed gives the same object ids, however many worlds were made before', () => {
+  const ids = (world) => world.objects.map((o) => o.id);
+  const first = ids(createWorld(7));
+  createWorld(3);
+  createWorld(11);
+  const second = ids(createWorld(7));
+  assert.deepEqual(second, first);
+  assert.equal(first[0], 'cabin');
+  assert.equal(new Set(first).size, first.length, 'ids are unique within a world');
 });
 
 test('reaching understanding writes a memory entry with tick, object, kind and attribute', () => {
