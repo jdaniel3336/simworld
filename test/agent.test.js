@@ -232,7 +232,7 @@ test('applyDecision accepts at most four actions from one decision', () => {
   assert.equal(applyDecision(sim, { actions: five }).length, 4);
 });
 
-test('a message claiming an action the decision did not include is not sent, and the log says why', async () => {
+test('direct messages are refused with or without accompanying actions', async () => {
   const sim = createSim(7);
   applyDecision(sim, { message: 'I just ate a berry.', actions: [{ type: 'wait' }] });
   assert.deepEqual(sim.inbox, [], 'not sent');
@@ -246,7 +246,7 @@ test('legacy message diagnostics explain that every direct message is disabled',
   assert.match(messageRejectReason('I am opening the door now.', []), /completed prayer/);
 });
 
-test('a decision that claims an action it did not take is logged with a reason', async () => {
+test('a legacy direct-message attempt is logged with the prayer-only rejection reason', async () => {
   const sim = createSim(7);
   const agent = createAgent();
   const restore = stubFetch(async () => okResponse({ thought: 'x', actions: [], message: 'I am walking to the stream.' }));

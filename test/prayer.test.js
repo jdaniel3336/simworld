@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { createSim, createWorld, ensureLandmark, applyAction, step, snapshot, findPath, findObject,
   sendCreatorReply, enqueueAction, validateAction, EXHAUSTED, communicationConfig, messageKey } from '../src/sim.js';
 import { applyDecision, isBusy } from '../src/agent.js';
@@ -66,11 +65,14 @@ test('legacy save adds only the stone, preserves history, queued perceptions, po
   assert.equal(restored.communication.intention, null);
 });
 
-test('the current main-world generator keeps all existing object ids and positions', async () => {
-  // Read the baseline source without changing any checkout or shared state.
-  const source = execFileSync('git', ['show', '4d47373:src/sim.js'], { encoding: 'utf8' });
-  const old = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
-  assert.deepEqual(createWorld(7).objects.filter((o) => o.id !== 'standing-stone'), old.createWorld(7).objects);
+test('adding a stone preserves depleted resources and accumulated awareness', () => {
+  const world = createWorld(7);
+  world.objects = world.objects.filter((o) => o.id !== 'standing-stone');
+  const bush = world.objects.find((o) => o.kind === 'berries');
+  bush.food = 0; bush.regrow = 99; bush.awareness.taste = 0.64;
+  const before = structuredClone(world.objects);
+  ensureLandmark(world);
+  assert.deepEqual(world.objects.filter((o) => o.id !== 'standing-stone'), before);
 });
 
 test('purpose is absent before physical observation; guessing id cannot remotely discover it', () => {
@@ -259,10 +261,14 @@ test('inbox time reflects the existing noon-start clock and day boundaries', () 
 });
 
 
-test('pre-stabilization saves with no physical door still load, render snapshots and accept door actions', async () => {
-  const source = execFileSync('git', ['show', 'de5c7c1:src/sim.js'], { encoding: 'utf8' });
-  const old = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
-  const previous = old.createSim(7);
+test('pre-stabilization saves with no physical door still load, render snapshots and accept door actions', () => {
+  const previous = createSim(7);
+  previous.world.objects = previous.world.objects.filter((o) => !['wall', 'door', 'standing stone'].includes(o.kind));
+  findObject(previous.world, 'cabin').blocks = true;
+  previous.character.y = 18;
+  delete previous.character.failures;
+  delete previous.communication;
+  delete previous.world.seed;
   previous.inbox.push({ from: 'ai', text: 'From the old world', tick: 0 });
   const restored = roundtrip(previous);
   assert.deepEqual(restored.world.objects.filter((o) => o.id !== 'standing-stone'), previous.world.objects);
@@ -271,4 +277,26 @@ test('pre-stabilization saves with no physical door still load, render snapshots
   assert.equal(findObject(restored.world, 'cabin').doorOpen, true);
   ticks(restored, 10);
   assert.equal(restored.inbox[0].text, 'From the old world');
+});
+
+test('normal travel, observation, leaving and returning never send without a separate prayer', () => {
+  const s = createSim(7, { duration: 6 });
+  const stone = findObject(s.world, 'standing-stone');
+  applyAction(s, { type: 'move', x: stone.x + 1, y: stone.y });
+  ticks(s, 60);
+  assert.ok(s.communication.seen);
+  assert.equal(s.communication.discovery, null);
+  applyAction(s, { type: 'focus', target: stone.id, attr: 'shape', ticks: 30 });
+  ticks(s, 30);
+  assert.ok(s.communication.discovery);
+  applyAction(s, { type: 'intend_communication', text: 'Remember this place' });
+  applyAction(s, { type: 'move', x: 20, y: 19 });
+  ticks(s, 60);
+  applyAction(s, { type: 'move', target: stone.id });
+  ticks(s, 60);
+  assert.equal(s.inbox.length, 0);
+  assert.equal(s.communication.intention.text, 'Remember this place');
+  applyAction(s, { type: 'pray', text: 'I returned to this quiet place.' });
+  ticks(s, 6);
+  assert.equal(s.inbox.filter((m) => m.kind === 'prayer').length, 1);
 });

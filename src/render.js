@@ -45,7 +45,7 @@ function drawTree(ctx, sx, sy) {
   ctx.fill();
   ctx.fillStyle = '#3f8a37';
   ctx.beginPath();
-  ctx.arc(sx - 4, sy - 51, 9, 0, Math.PI * 2);
+  ctx.arc(sx - 4, sy - 38, 9, 0, Math.PI * 2);
   ctx.fill();
 }
 
