@@ -48,11 +48,13 @@ export function fromSaveObject(save) {
       interests: c.interests && typeof c.interests === 'object' ? c.interests : {},
       nextDesireId: Number.isInteger(c.nextDesireId) ? c.nextDesireId : 1,
       nextIntentionId: Number.isInteger(c.nextIntentionId) ? c.nextIntentionId : 1,
+      experiments: Array.isArray(c.experiments) ? c.experiments : [],
       reflection: c.reflection && typeof c.reflection === 'object'
         ? { upTo: Number.isFinite(c.reflection.upTo) ? c.reflection.upTo : -1, attemptAt: Number.isFinite(c.reflection.attemptAt) ? c.reflection.attemptAt : -1e9 }
         : { upTo: -1, attemptAt: -1e9 },
     },
     decisions: Array.isArray(s.decisions) ? s.decisions : [],
+    limitations: s.limitations && typeof s.limitations === 'object' ? s.limitations : {},
     lastDecisionTick: s.lastDecisionTick == null ? -Infinity : s.lastDecisionTick,
   };
 }
