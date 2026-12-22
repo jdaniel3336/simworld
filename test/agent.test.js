@@ -209,3 +209,25 @@ test('decide records busy state so the next check sees a finished action', async
   assert.equal(agent.lastBusy, false);
   assert.deepEqual(agent.lastNeeds, sim.character.needs);
 });
+
+test('an HTTP error from the server falls back to the offline wanderer and is logged', async () => {
+  const sim = createSim(7);
+  const agent = createAgent();
+  const restore = stubFetch(async () => ({
+    ok: false, status: 502, json: async () => ({ error: 'model reply was not valid JSON' }),
+  }));
+  try {
+    await decide(agent, sim);
+  } finally {
+    restore();
+  }
+  assert.equal(agent.mode, 'offline');
+  assert.equal(agent.error, 'model reply was not valid JSON');
+  assert.equal(sim.log[0].offline, true);
+});
+
+test('applyDecision accepts at most four actions from one decision', () => {
+  const sim = createSim(7);
+  const five = Array.from({ length: 5 }, () => ({ type: 'wait' }));
+  assert.equal(applyDecision(sim, { actions: five }).length, 4);
+});
