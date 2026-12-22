@@ -42,6 +42,7 @@
   <div id="status"></div>
   <h2>Creator inbox</h2>
   <div class="meta">Only completed prayers arrive here. Replies are delayed and optional.</div>
+  <div id="saveNotice" class="meta" role="alert" hidden></div>
   <div id="prayerStatus" class="meta"></div>
   <div id="inbox"></div>
   <form id="replyForm" hidden>
@@ -55,12 +56,12 @@
 </div>
 
 <script type="module">
-  import { step, reflectionDue } from './src/sim.js';
+  import { step, reflectionDue, createSim } from './src/sim.js';
   import { inspect } from './src/inspect.js';
   import { createInboxView, sendCreatorReply, simulatedTime } from './src/inbox.js';
   import { render } from './src/render.js';
   import { createAgent, shouldDecide, decide, reflect } from './src/agent.js';
-  import { loadOrCreate, toSaveObject } from './src/persist.js';
+  import { readSave, toSaveObject } from './src/persist.js';
 
   const SAVE_KEY = 'simworld.save';
   const SAVE_EVERY_MS = 5000;
@@ -69,11 +70,14 @@
   // Resume from the last save if there is a usable one; otherwise start a new world.
   let savedJson = null;
   try { savedJson = localStorage.getItem(SAVE_KEY); } catch { /* storage unavailable: run without saving */ }
-  const sim = loadOrCreate(savedJson, 7);
+  const saved = readSave(savedJson);
+  const sim = saved.status === 'loaded' ? saved.sim : createSim(7);
   // Set while a restart is in progress, so the old world is not written back before the reload.
   let resetting = false;
+  // A save from a newer version is never overwritten by this page.
+  const saveBlocked = saved.status === 'newer';
   function saveNow() {
-    if (resetting) return;
+    if (resetting || saveBlocked) return;
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify(toSaveObject(sim)));
     } catch { /* quota or storage disabled: keep running */ }
@@ -89,6 +93,13 @@
   let lastTick = 0;
 
   const $ = (id) => document.getElementById(id);
+  if (saveBlocked) {
+    $('saveNotice').hidden = false;
+    $('saveNotice').textContent = `A saved world from a newer version of simworld (version ${saved.version}) is stored in this browser. It has not been loaded or overwritten. Restart from scratch to discard it and start a new world.`;
+  } else if (saved.status === 'invalid') {
+    $('saveNotice').hidden = false;
+    $('saveNotice').textContent = 'The stored save could not be read, so a new world was started. The unreadable save is replaced at the next save.';
+  }
   const inboxEl = $('inbox');
   let replyTarget = null;
   const renderInbox = createInboxView(sim, inboxEl, (prayer) => {
