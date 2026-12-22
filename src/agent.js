@@ -74,9 +74,11 @@ export function applyDecision(sim, data) {
       accepted.push(a);
     }
   }
-  if (data.message) {
-    // The AI's message to the outside voice shows up in the inbox right away.
-    sim.inbox.push({ from: 'ai', text: String(data.message).slice(0, 500), tick: sim.tick });
+  // The AI's message reaches the outside voice straight away, unless it is empty or repeats the last one.
+  const text = data.message ? String(data.message).slice(0, 500).trim() : '';
+  const lastAi = [...sim.inbox].reverse().find((m) => m.from === 'ai');
+  if (text && (!lastAi || lastAi.text !== text)) {
+    sim.inbox.push({ from: 'ai', text, tick: sim.tick });
   }
   return accepted;
 }

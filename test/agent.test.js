@@ -131,3 +131,13 @@ test('the decision log is capped at LOG_LIMIT, keeping the most recent entries',
   assert.equal(sim.log[0].tick, 5);
   assert.equal(sim.log.at(-1).tick, LOG_LIMIT + 4);
 });
+
+test('an AI message identical to the last one is not added to the inbox again', () => {
+  const sim = createSim(7);
+  applyDecision(sim, { message: 'Hello?' });
+  applyDecision(sim, { message: 'Hello?' });
+  applyDecision(sim, { message: '   ' });
+  applyDecision(sim, {});
+  applyDecision(sim, { message: 'Anyone there?' });
+  assert.deepEqual(sim.inbox.map((m) => m.text), ['Hello?', 'Anyone there?']);
+});
