@@ -1,5 +1,5 @@
 // Browser side of the AI: asks the server for a decision, validates it, and queues it.
-import { snapshot, validateAction, enqueueAction, logEntry } from './sim.js';
+import { snapshot, validateAction, enqueueAction, logEntry, recordDecision } from './sim.js';
 
 const DECIDE_EVERY = 5; // ticks between decisions when nothing new has happened
 
@@ -56,6 +56,7 @@ export async function decide(agent, sim) {
       offline,
       error: offline ? agent.error : null,
     });
+    recordDecision(sim, sim.character.thought, accepted);
     sim.perceptions = sim.perceptions.slice(seen);
     agent.pending = false;
   }

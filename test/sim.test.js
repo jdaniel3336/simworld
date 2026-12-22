@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createSim, step, enqueueAction, queuePerception, updateAwareness, findPath,
   validateAction, snapshot, sendUserMessage, findObject, ACTION_START_DELAY,
-  PERCEPTION_DELAY, AWARE_RATE, CABIN, remember, MEMORY_LIMIT, MEMORY_IN_SNAPSHOT, createWorld, applyAction,
+  PERCEPTION_DELAY, AWARE_RATE, CABIN, remember, MEMORY_LIMIT, MEMORY_IN_SNAPSHOT, createWorld, applyAction, recordDecision, repeatRun, DECISION_HISTORY,
 } from '../src/sim.js';
 
 test('awareness grows faster the longer focus lasts (compounding)', () => {
@@ -175,4 +175,25 @@ test('a finished focus records its result, and the snapshot shows recent outcome
   assert.equal(last.action, `focus ${tree.id}`);
   assert.match(last.result, /^finished; bark awareness is /);
   assert.ok(snapshot(sim).outcomes.length >= 1);
+});
+
+test('repeated identical decisions are counted and flagged to the AI', () => {
+  const sim = createSim(7);
+  const rest = [{ type: 'rest', ticks: 4 }];
+  recordDecision(sim, 'tired', rest);
+  recordDecision(sim, 'still tired', rest);
+  assert.equal(repeatRun(sim), 2);
+  assert.equal(snapshot(sim).repeated, null, 'two repeats are not yet flagged');
+  recordDecision(sim, 'again', rest);
+  assert.equal(snapshot(sim).repeated.times, 3);
+  recordDecision(sim, 'something new', [{ type: 'wait' }]);
+  assert.equal(repeatRun(sim), 1);
+  assert.equal(snapshot(sim).repeated, null, 'a different decision clears the flag');
+  assert.equal(snapshot(sim).previousDecisions.length, 3);
+});
+
+test('the decision history is capped', () => {
+  const sim = createSim(7);
+  for (let i = 0; i < DECISION_HISTORY + 4; i++) recordDecision(sim, `t${i}`, [{ type: 'wait' }]);
+  assert.equal(sim.decisions.length, DECISION_HISTORY);
 });

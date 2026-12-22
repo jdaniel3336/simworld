@@ -141,6 +141,7 @@ export function createSim(seed = 7) {
     tick: 0,
     world: createWorld(seed),
     character: createCharacter(),
+    decisions: [],         // recent AI decisions: { tick, thought, actions, key }
     actionQueue: [],       // { startAt, action }
     perceptionQueue: [],   // { deliverAt, text }
     perceptions: [],       // delivered, awaiting the next decision
@@ -174,6 +175,24 @@ export const LOG_LIMIT = 200;
 export function logEntry(sim, entry) {
   sim.log.push(entry);
   if (sim.log.length > LOG_LIMIT) sim.log.splice(0, sim.log.length - LOG_LIMIT);
+}
+
+// Decision history: what the AI chose recently, so it can notice when it repeats itself.
+export const DECISION_HISTORY = 5;
+export const REPEAT_FLAG_AT = 3;   // identical decisions in a row before the AI is told
+
+export function recordDecision(sim, thought, actions) {
+  sim.decisions.push({ tick: sim.tick, thought, actions, key: JSON.stringify(actions) });
+  if (sim.decisions.length > DECISION_HISTORY) sim.decisions.splice(0, sim.decisions.length - DECISION_HISTORY);
+}
+
+// How many of the latest decisions in a row chose exactly the same actions.
+export function repeatRun(sim) {
+  const d = sim.decisions;
+  if (d.length === 0) return 0;
+  let n = 1;
+  while (n < d.length && d[d.length - 1 - n].key === d[d.length - 1].key) n++;
+  return n;
 }
 
 // Results of recent actions, so the AI can see what happened to what it asked for.
@@ -339,6 +358,10 @@ export function snapshot(sim) {
     recentInbox: sim.inbox.slice(-6),
     memory: c.memory.slice(-MEMORY_IN_SNAPSHOT),
     outcomes: c.outcomes.slice(-5),
+    previousDecisions: sim.decisions.slice(-3).map((d) => ({ tick: d.tick, thought: d.thought, actions: d.actions })),
+    repeated: repeatRun(sim) >= REPEAT_FLAG_AT
+      ? { times: repeatRun(sim), note: 'You have chosen the same actions several times in a row with nothing new. Choose something different.' }
+      : null,
   };
 }
 
