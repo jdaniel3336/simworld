@@ -1,19 +1,30 @@
 // Browser side of the AI: asks the server for a decision, validates it, and queues it.
 import { snapshot, validateAction, enqueueAction, logEntry, recordDecision } from './sim.js';
 
-const DECIDE_EVERY = 5; // ticks between decisions when nothing new has happened
+export const IDLE_CHECK_EVERY = 40; // ticks: ask at least this often, even when nothing has changed
+export const NEED_CHANGE = 0.1;     // a need moving this much counts as a change
 
 export function createAgent() {
-  return { pending: false, lastAsk: -Infinity, mode: 'ai', error: null };
+  return { pending: false, lastAsk: -Infinity, lastBusy: false, lastNeeds: null, mode: 'ai', error: null };
 }
 
-// Decide when: idle, or something new was perceived, or enough ticks have passed.
+// True while the character is walking, studying or resting.
+export function isBusy(sim) {
+  const c = sim.character;
+  return c.path.length > 0 || !!c.focus || c.resting > 0;
+}
+
+// Decide only when something has changed: something perceived, an action just finished,
+// a need has moved, or the fallback interval has passed. Otherwise keep the current plan.
 export function shouldDecide(agent, sim) {
   if (agent.pending) return false;
+  if (agent.lastAsk === -Infinity) return true;
   const c = sim.character;
-  const idle = c.path.length === 0 && !c.focus && c.resting === 0 && sim.actionQueue.length === 0;
   const newInfo = sim.perceptions.length > 0;
-  return idle || newInfo || sim.tick - agent.lastAsk >= DECIDE_EVERY;
+  const finished = agent.lastBusy && !isBusy(sim);
+  const needMoved = agent.lastNeeds != null
+    && Object.keys(c.needs).some((k) => Math.abs(c.needs[k] - agent.lastNeeds[k]) >= NEED_CHANGE);
+  return newInfo || finished || needMoved || sim.tick - agent.lastAsk >= IDLE_CHECK_EVERY;
 }
 
 export async function decide(agent, sim) {
@@ -62,6 +73,9 @@ export async function decide(agent, sim) {
       error: offline ? agent.error : null,
     });
     recordDecision(sim, sim.character.thought, accepted);
+    // Remember the state this decision was made in, so the next check can see what changed.
+    agent.lastBusy = isBusy(sim);
+    agent.lastNeeds = { ...sim.character.needs };
     sim.perceptions = sim.perceptions.slice(seen);
     agent.pending = false;
   }

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSim, logEntry, LOG_LIMIT } from '../src/sim.js';
-import { createAgent, decide, applyDecision } from '../src/agent.js';
+import { createAgent, decide, applyDecision, shouldDecide, NEED_CHANGE, IDLE_CHECK_EVERY } from '../src/agent.js';
 
 // Replace the global fetch with a stub whose response we control.
 function stubFetch(handler) {
@@ -167,4 +167,45 @@ test('offline decisions log a null raw reply', async () => {
     restore();
   }
   assert.equal(sim.log[0].raw, null);
+});
+
+test('shouldDecide asks on the first tick, then only when something changed', () => {
+  const sim = createSim(7);
+  const agent = createAgent();
+  assert.equal(shouldDecide(agent, sim), true, 'first decision');
+  agent.lastAsk = sim.tick;
+  agent.lastBusy = false;
+  agent.lastNeeds = { ...sim.character.needs };
+  assert.equal(shouldDecide(agent, sim), false, 'idle with nothing new: no request');
+  sim.perceptions.push('a bird');
+  assert.equal(shouldDecide(agent, sim), true, 'new perception');
+  sim.perceptions = [];
+  sim.character.needs.energy -= NEED_CHANGE * 1.5;
+  assert.equal(shouldDecide(agent, sim), true, 'need moved');
+  sim.character.needs.energy += NEED_CHANGE * 1.5;
+});
+
+test('shouldDecide asks when an action finishes, and at the fallback interval', () => {
+  const sim = createSim(7);
+  const agent = createAgent();
+  agent.lastAsk = sim.tick;
+  agent.lastBusy = true;
+  agent.lastNeeds = { ...sim.character.needs };
+  assert.equal(shouldDecide(agent, sim), true, 'was busy, now idle');
+  agent.lastBusy = false;
+  sim.tick += IDLE_CHECK_EVERY;
+  assert.equal(shouldDecide(agent, sim), true, 'fallback interval');
+});
+
+test('decide records busy state so the next check sees a finished action', async () => {
+  const sim = createSim(7);
+  const agent = createAgent();
+  const restore = stubFetch(async () => okResponse({ thought: 'ok', actions: [] }));
+  try {
+    await decide(agent, sim);
+  } finally {
+    restore();
+  }
+  assert.equal(agent.lastBusy, false);
+  assert.deepEqual(agent.lastNeeds, sim.character.needs);
 });
