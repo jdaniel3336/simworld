@@ -8,6 +8,9 @@ export const CABIN = { x: 20, y: 17 };
 // Tuning
 export const BERRY_MAX = 3;           // berries on a bush when full
 export const BERRY_REGROW = 120;      // ticks for one berry to grow back
+import { addDesire, intend, plan, markStep, change, prioritize, interruptForNeed, resumeAfterNeed,
+  noteInterest, intentionsView, desiresView, interestsView, INTENTION_TYPES, HUNGER_INTERRUPT, HUNGER_RESUME, ENERGY_RESUME } from './intentions.js';
+
 export const EXHAUSTED = 0.15;        // energy below this forces rest
 export const FORCED_REST = 30;        // ticks of forced rest
 export const COMFORT_RANGE = 2;       // tiles from the cabin that count as comfortable
@@ -181,6 +184,7 @@ export function atLandmark(sim) {
 }
 
 const cleanText = (text) => typeof text === 'string' ? text.trim().slice(0, 500) : '';
+const cleanStr = (text) => typeof text === 'string' ? text.trim().slice(0, 160) : '';
 export const messageKey = (text) => cleanText(text).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
 
 export function setThought(sim, text) {
@@ -368,6 +372,11 @@ export function createCharacter() {
     questions: [],      // things the character wonders about: { tick, text, open }
     reflections: [],    // recent reflections, for the developer inspector: { tick, conclusion, question, intention }
     reflection: { upTo: -1, attemptAt: -1e9 }, // last reflection covered episodes up to upTo; last attempt at attemptAt
+    desires: [],        // SIM-201: things the character wants, with their source
+    intentions: [],     // SIM-202/203/204: its own goals and plans, in priority order
+    interests: {},      // SIM-205: kind -> how often experience drew it there
+    nextDesireId: 1,
+    nextIntentionId: 1,
   };
 }
 
@@ -426,6 +435,7 @@ function addLongTerm(sim, entry) {
 export function understand(sim, obj, attr) {
   remember(sim, { tick: sim.tick, object: obj.id, kind: obj.kind, attr, significance: 2 });
   addLongTerm(sim, { tick: sim.tick, kind: 'understanding', object: obj.id, objectKind: obj.kind, attr });
+  noteInterest(sim.character, obj.kind);
 }
 
 // Reflection: a pause to think over new significant experiences. It runs when enough new episodes
@@ -466,6 +476,7 @@ export function applyReflection(sim, result, startedAt) {
   c.reflections.push({ tick: startedAt, conclusion, question, intention });
   keepLast(c.reflections, REFLECTIONS_KEPT);
   if (conclusion) addLongTerm(sim, { tick: startedAt, kind: 'reflection', text: conclusion });
+  if (intention) addDesire(c, intention, startedAt, 'reflection');
   if (question) {
     c.questions.push({ tick: startedAt, text: question, open: true });
     keepLast(c.questions, QUESTIONS_KEPT);
@@ -563,6 +574,20 @@ function startMove(sim, action) {
 }
 
 // Apply one queued action at its start time.
+// The character's own goals. Each result is recorded in its outcomes, so it can see what happened.
+function applyIntentionAction(sim, a) {
+  const c = sim.character;
+  let r;
+  switch (a.type) {
+    case 'intend': r = intend(c, a, sim.tick); break;
+    case 'plan': r = plan(c, a.id, a.steps, sim.tick); break;
+    case 'step_done': r = markStep(c, a.id, a.index, sim.tick); break;
+    case 'prioritize': r = prioritize(c, a.id, sim.tick); break;
+    default: r = change(c, a.id, a.type, a.reason, sim.tick); break;
+  }
+  recordOutcome(sim, a.type, r.error ?? r.ok);
+}
+
 export function applyAction(sim, action) {
   const c = sim.character;
   // Communication controls are explicit and may also cancel an ongoing prayer.
@@ -586,6 +611,8 @@ export function applyAction(sim, action) {
     }
     return;
   }
+  // Intentions and plans take no time, so they are allowed even when exhausted.
+  if (INTENTION_TYPES.has(action.type)) { applyIntentionAction(sim, action); return; }
   if (comm.prayer && ['move', 'focus', 'rest', 'eat', 'pick', 'drop', 'door'].includes(action.type)) interruptPrayer(sim, `chose ${action.type}`);
   // Too exhausted to do anything but rest or think.
   if (c.needs.energy < EXHAUSTED && !['rest', 'think', 'wait'].includes(action.type)) {
@@ -728,6 +755,7 @@ export function step(sim) {
           sim.communication.discovery = discovery;
           sim.communication.seen = sim.communication.seen ?? { x: obj.x, y: obj.y, tick: sim.tick };
           remember(sim, { ...discovery, kind: 'communication_discovery', source: 'observed', significance: 3 });
+          noteInterest(c, 'standing-stone');
           queuePerception(sim, discovery.text);
         }
         // Each milestone is announced once per object and attribute, the first time it is reached.
@@ -761,11 +789,17 @@ export function step(sim) {
 
   // Exhaustion forces rest: the character stops what it was doing.
   if (c.needs.energy < EXHAUSTED && c.resting === 0) {
+    interruptForNeed(c, 'exhausted', sim.tick);
     c.resting = FORCED_REST;
     c.path = [];
     c.focus = null;
     recordOutcome(sim, 'rest', 'too tired; resting');
   }
+
+  // SIM-206: needs interrupt intentions without discarding them, and they resume when the need is met.
+  if (c.resting === 0 && c.needs.energy >= ENERGY_RESUME) resumeAfterNeed(c, 'exhausted', sim.tick);
+  if (c.needs.hunger >= HUNGER_INTERRUPT) interruptForNeed(c, 'hungry', sim.tick);
+  else if (c.needs.hunger < HUNGER_RESUME) resumeAfterNeed(c, 'hungry', sim.tick);
 
   updateCommunication(sim);
 
@@ -921,6 +955,9 @@ export function snapshot(sim) {
       night: isNight(sim.tick),
       describe: isNight(sim.tick) ? 'dark, it is night' : lightAt(sim.tick) > 0.75 ? 'bright day' : 'dusk or dawn light',
     },
+    intentions: intentionsView(c),
+    desires: desiresView(c),
+    interests: interestsView(c),
     memory: c.memory.slice(-MEMORY_IN_SNAPSHOT),
     longTerm: c.longTerm.slice(-LONG_TERM_IN_SNAPSHOT),
     openQuestions: openQuestions(sim),
@@ -933,7 +970,7 @@ export function snapshot(sim) {
 }
 
 // Validate an action returned by the AI. Returns a safe action or null.
-const TYPES = new Set(['move', 'focus', 'rest', 'eat', 'pick', 'drop', 'door', 'think', 'wait', 'intend_communication', 'abandon_communication', 'pray', 'interrupt_prayer', 'communication_belief']);
+const TYPES = new Set(['move', 'focus', 'rest', 'eat', 'pick', 'drop', 'door', 'think', 'wait', 'intend_communication', 'abandon_communication', 'pray', 'interrupt_prayer', 'communication_belief', ...INTENTION_TYPES]);
 export function validateAction(a) {
   if (!a || typeof a !== 'object' || !TYPES.has(a.type)) return null;
   if (a.type === 'move') {
@@ -952,6 +989,21 @@ export function validateAction(a) {
   if (a.type === 'eat') return typeof a.target === 'string' ? { type: 'eat', target: a.target } : null;
   if (['intend_communication', 'pray', 'communication_belief'].includes(a.type)) return cleanText(a.text) ? { type: a.type, text: cleanText(a.text) } : null;
   if (['abandon_communication', 'interrupt_prayer'].includes(a.type)) return { type: a.type };
+  if (a.type === 'intend') {
+    const text = cleanStr(a.text), desire = typeof a.desire === 'string' ? a.desire : null;
+    if (!text && !desire) return null;
+    return { type: 'intend', text, desire, steps: Array.isArray(a.steps) ? a.steps.map(cleanStr) : [] };
+  }
+  if (a.type === 'plan') {
+    return typeof a.id === 'string' && Array.isArray(a.steps) ? { type: 'plan', id: a.id, steps: a.steps.map(cleanStr) } : null;
+  }
+  if (a.type === 'step_done') {
+    return typeof a.id === 'string' && Number.isInteger(a.index) ? { type: 'step_done', id: a.id, index: a.index } : null;
+  }
+  if (['suspend', 'resume', 'complete', 'abandon'].includes(a.type)) {
+    return typeof a.id === 'string' ? { type: a.type, id: a.id, reason: cleanStr(a.reason) } : null;
+  }
+  if (a.type === 'prioritize') return typeof a.id === 'string' ? { type: 'prioritize', id: a.id } : null;
   if (a.type === 'think') return { type: 'think', text: String(a.text ?? '') };
   return { type: 'wait' };
 }

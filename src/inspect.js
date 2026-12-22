@@ -15,6 +15,9 @@ export function inspect(sim) {
     reflections: c.reflections.slice(-5),
     reflection: { ...c.reflection, due: reflectionDue(sim) },
     beliefs: sim.communication.belief || null,
+    desires: c.desires.slice(-10),
+    intentions: c.intentions.slice(0, 10),
+    interests: c.interests,
     recentDecisions: sim.decisions.slice(-5),
   };
 }
