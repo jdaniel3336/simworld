@@ -1,61 +1,84 @@
-# What "free will" means in simworld
+# What "free will" means in Simworld
 
-**Status: proposed.** Written to unblock Phase 2 (SIM-201 to SIM-206, epic #60). It becomes final when the project owner agrees (#37). Until then, the answers below are defaults that can be changed.
+**Status: Proposed.** Written to unblock Phase 2 (SIM-201 to SIM-206, epic #60). Final upon project owner approval (#37).
 
-This is a definition of observable behaviour. It makes no claim about consciousness or subjective experience.
+## Definition
+
+Free will is the capacity of the inhabitant to independently determine its intentions and behavior within the constraints of its world.
 
 ## Target
 
-The project aims at levels 4 and 5 of this scale:
+Simworld aims to enable levels 4 and 5:
 
-| Level | Capability | Example |
+| Level | Capability |
+|---|---|
+| 0 — Scripted | Follows fixed instructions |
+| 1 — Reactive | Responds to conditions |
+| 2 — Deliberate | Evaluates alternatives |
+| 3 — Self-directed | Generates goals |
+| 4 — Self-determined | Revises goals, preferences, and beliefs |
+| 5 — Environmental agency | Influences what becomes possible within its world |
+
+## Domains of Control
+
+- **Creator:** Establishes physical laws, initial conditions, and boundaries for world evolution.
+- **World:** Determines the consequences of actions according to consistent rules.
+- **Inhabitant:** Determines its intentions, preferences, beliefs, and actions.
+
+## Evaluation Criteria
+
+| ID | Criterion | Observable evidence |
 |---|---|---|
-| 0 Scripted | Follows fixed instructions | Walks a fixed route |
-| 1 Reactive | Responds to conditions | Eats when hungry |
-| 2 Deliberate | Weighs alternatives | Chooses exploration over rest |
-| 3 Self-directed | Generates its own goals | Decides to build a garden |
-| 4 Self-determined | Revises its goals, preferences and beliefs | Abandons gardening to pursue art |
-| 5 Environmental agency | Changes what is possible in its world | Attempts to invent something that does not yet exist |
+| C1 | Persistence | Maintains intentions across decisions and interruptions. |
+| C2 | Divergence | May develop different behavioral paths across runs. |
+| C3 | Revision | Revises intentions and beliefs. |
+| C4 | Abandonment | Voluntarily discards goals. |
+| C5 | Origin | Generates goals without external prescription. |
+| C6 | Inactivity | Can exist without an objective. |
+| C7 | Refusal | Can decline or ignore external suggestions. |
+| C8 | Experience sensitivity | Experiences influence subsequent decisions. |
+| C9 | Preference formation | Develops independently formed preferences. |
+| C10 | Novelty | Attempts interactions beyond known capabilities. |
+| C11 | Uncertainty | Acknowledges unknown information or motivations. |
 
-"Free" here means: the character's goals come from its own experience, not from the system's instructions. The world's physical rules and its needs still apply.
+## Failure Criteria
 
-## Answers to the three questions
-
-**1. Should the character choose its own goals, or only actions inside goals the system gives it?**
-Its own goals. The system may supply needs (hunger, energy, comfort) and physical laws. It does not supply goals. Needs may interrupt a goal and must not cancel it silently (SIM-206).
-
-**2. What would show that its choices are its own?**
-Five observable signs:
-- **C1 Persistence:** a goal it set stays active across several decisions unless it abandons it.
-- **C2 Divergence:** from the same starting world, separate runs choose different goals and paths.
-- **C3 Revision:** it changes a goal or belief after a specific experience, and says which one.
-- **C4 Abandonment:** it drops its own goal for a reason it can state.
-- **C5 Origin:** its goals are not copied from the wording of the system prompt or from its option list.
-
-**3. What should be measured, and what would count as failure?**
-Failure, which the evaluation must detect:
-- **F1 Borrowed goals:** goals that restate the prompt or the option list.
-- **F2 Repetition without reason:** the same action repeated with no new experience behind it.
-- **F3 Frozen goals:** a goal kept after its failure has been repeatedly recorded.
-- **F4 Ungrounded reasons:** a stated reason that cites nothing the character experienced.
-
-## Measurable now or later
-
-| Criterion | Measure | Now? |
+| ID | Failure | Description |
 |---|---|---|
-| C1 Persistence | Goal active across N decisions in the decision log | Yes, once goals exist (SIM-202) |
-| C2 Divergence | Goals and paths across seeds and repeated runs | Yes, with the eval harness |
-| C3 Revision | Goal changes that cite a logged experience | Needs a judge or rubric |
-| C4 Abandonment | Abandoned goals with a stated reason | Yes, once SIM-203 exists |
-| C5 Origin | Goal text matched against the prompt and options | Yes, string matching |
-| F1 Borrowed | As C5 | Yes |
-| F2 Repetition | Existing repeat-run measure in the harness | Yes, already measured |
-| F3 Frozen | Goal kept after recorded failures | Yes, once goals exist |
-| F4 Ungrounded | Reason cites an experience from the log | Needs a judge or rubric |
+| F1 | Borrowed goals | External instructions prescribe intentions. |
+| F2 | Unconsidered repetition | Previous action outcomes are not considered. |
+| F3 | Failure to adapt | Relevant new information is consistently disregarded. |
+| F4 | Fabricated justification | Decisions are attributed to invented experiences. |
+| F5 | Compulsory purpose | The architecture requires continuous goal pursuit. |
+| F6 | Automatic obedience | Creator suggestions are treated as mandatory. |
+| F7 | Prompt dependence | Irrelevant prompt wording disproportionately determines goals. |
+| F8 | Unstable intentions | The architecture prevents continuity of intentions. |
 
-Criteria marked "needs a judge" stay unmeasured until a rubric is agreed. They are not dropped.
+## Phase 2 Requirements
 
-## Not included
+| Ticket | Requirement |
+|---|---|
+| SIM-201 | Support self-generated desires without predefined categories. |
+| SIM-202 | Support zero, one, or multiple persistent intentions. |
+| SIM-203 | Support voluntary intention lifecycle management. |
+| SIM-204 | Support optional, revisable, multi-step plans. |
+| SIM-205 | Allow experiences to influence motivations without prescribing responses. |
+| SIM-206 | Allow physical needs to interrupt intentions without silently discarding them. |
 
-- No target for a particular amount of goal change. Too much change is also a failure, if it is not tied to experience (F3's opposite).
-- No reward for any of these signs. They are observed, never supplied to the character (see the epic's principles).
+## Evaluation Method
+
+Use controlled comparisons across:
+
+- Identical starting conditions.
+- Different environmental experiences.
+- Equivalent prompt variations.
+- Creator communications.
+- Successful and unsuccessful action outcomes.
+
+Use decision logs for directly measurable criteria and agreed rubrics for semantic or behavioral assessments. Criteria dependent on future functionality remain pending.
+
+Evaluation measures available capabilities rather than required behaviors. Metrics remain developer-facing observations, never optimization objectives. Results establish observable agency, not consciousness.
+
+## Guiding Principle
+
+The inhabitant is given the means to exist, but is not assigned a reason to exist.
