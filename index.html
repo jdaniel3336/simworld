@@ -7,7 +7,7 @@
 <style>
   html, body { margin: 0; height: 100%; background: #0b1a12; color: #f0e6c8; font: 14px system-ui, sans-serif; overflow: hidden; }
   #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
-  #panel { position: fixed; top: 12px; right: 12px; width: 300px; max-height: calc(100% - 24px);
+  #panel { position: fixed; top: 12px; right: 12px; width: min(340px, calc(100vw - 50px)); overflow-y: auto; max-height: calc(100% - 24px);
            background: rgba(10,10,14,0.82); border: 1px solid #3a3a2a; border-radius: 10px; padding: 12px;
            display: flex; flex-direction: column; gap: 8px; }
   #panel h2 { margin: 0; font-size: 15px; }
@@ -15,7 +15,10 @@
   button { background: #2a2a22; color: #f0e6c8; border: 1px solid #5a5a40; border-radius: 6px; padding: 5px 9px; cursor: pointer; }
   button:hover { background: #3a3a2c; }
   input[type=text] { flex: 1; background: #151510; color: #f0e6c8; border: 1px solid #5a5a40; border-radius: 6px; padding: 6px; }
-  #inbox { overflow-y: auto; flex: 1; min-height: 160px; border: 1px solid #2c2c20; border-radius: 6px; padding: 6px; background: #0d0d09; }
+  #inbox { overflow-y: auto; flex: 1; min-height: 120px; max-height: 40vh; flex-shrink: 0; border: 1px solid #2c2c20; border-radius: 6px; padding: 6px; background: #0d0d09; }
+  #thoughts { max-height: 140px; overflow-y: auto; }
+  .msg p { margin: 5px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  input[type=text] { min-width: 80px; }
   .msg { margin: 4px 0; padding: 5px 7px; border-radius: 6px; line-height: 1.35; }
   .msg.ai { background: #22301e; }
   .msg.user { background: #2a2433; }
@@ -36,16 +39,22 @@
     <span id="tickLabel" class="meta"></span>
   </div>
   <div id="status"></div>
-  <div class="meta">Inbox: messages from them, and yours. Replies reach them after a delay, and they may ignore you.</div>
+  <h2>Creator inbox</h2>
+  <div class="meta">Only completed prayers arrive here. Replies are delayed and optional.</div>
+  <div id="prayerStatus" class="meta"></div>
   <div id="inbox"></div>
-  <div class="row">
-    <input id="say" type="text" placeholder="Write to them or suggest something…" maxlength="500">
-    <button id="send">Send</button>
-  </div>
+  <form id="replyForm" hidden>
+    <label id="replyLabel" for="say">Reply to prayer</label>
+    <div class="row"><input id="say" type="text" placeholder="A delayed reply…" maxlength="500" required>
+      <button id="send" type="submit">Send reply</button><button id="cancelReply" type="button">Cancel</button></div>
+  </form>
+  <div id="replyNotice" role="status" class="meta"></div>
+  <details><summary>Observer · internal thoughts</summary><div id="thoughts"></div></details>
 </div>
 
 <script type="module">
-  import { step, sendUserMessage } from './src/sim.js';
+  import { step } from './src/sim.js';
+  import { createInboxView, sendCreatorReply, simulatedTime } from './src/inbox.js';
   import { render } from './src/render.js';
   import { createAgent, shouldDecide, decide } from './src/agent.js';
   import { loadOrCreate, toSaveObject } from './src/persist.js';
@@ -75,7 +84,14 @@
 
   const $ = (id) => document.getElementById(id);
   const inboxEl = $('inbox');
-  let renderedInbox = 0;
+  let replyTarget = null;
+  const renderInbox = createInboxView(sim, inboxEl, (prayer) => {
+    replyTarget = prayer.id;
+    $('replyLabel').textContent = `Reply to ${simulatedTime(prayer.tick)}`;
+    $('replyForm').hidden = false;
+    $('say').focus();
+  });
+  let thoughtsKey = '';
 
   function resize() {
     canvas.width = window.innerWidth;
@@ -83,21 +99,6 @@
   }
   window.addEventListener('resize', resize);
   resize();
-
-  function renderInbox() {
-    while (renderedInbox < sim.inbox.length) {
-      const m = sim.inbox[renderedInbox++];
-      const div = document.createElement('div');
-      div.className = `msg ${m.from}`;
-      const who = m.from === 'ai' ? 'Them' : 'You';
-      div.innerHTML = `<div class="meta">${who} · tick ${m.tick}</div>`;
-      const t = document.createElement('div');
-      t.textContent = m.text;
-      div.appendChild(t);
-      inboxEl.appendChild(div);
-      inboxEl.scrollTop = inboxEl.scrollHeight;
-    }
-  }
 
   function updateStatus() {
     const s = $('status');
@@ -108,7 +109,18 @@
       s.className = '';
       s.textContent = agent.pending ? 'Thinking…' : 'Living.';
     }
-    $('tickLabel').textContent = `tick ${sim.tick}`;
+    $('tickLabel').textContent = simulatedTime(sim.tick);
+    const prayer = sim.communication.prayer;
+    $('prayerStatus').textContent = prayer ? `Praying · ${Math.max(0, prayer.duration - (sim.tick - prayer.startedAt))} ticks remaining · nothing sent yet` : sim.inbox.length ? '' : 'No completed prayers yet. Silence is a valid outcome.';
+    const key = JSON.stringify(sim.character.thoughtHistory);
+    if (key !== thoughtsKey) {
+      thoughtsKey = key;
+      $('thoughts').replaceChildren(...sim.character.thoughtHistory.map((t) => {
+        const p = document.createElement('p');
+        p.textContent = `${simulatedTime(t.tick)} — ${t.text}`;
+        return p;
+      }));
+    }
   }
 
   $('play').onclick = () => {
@@ -119,14 +131,22 @@
     realtime = !realtime;
     $('realtime').textContent = realtime ? 'Real time' : 'Sim time';
   };
-  const send = () => {
-    const text = $('say').value.trim();
-    if (!text) return;
-    sendUserMessage(sim, text);
+  $('replyForm').onsubmit = (event) => {
+    event.preventDefault();
+    if (sendCreatorReply(sim, replyTarget, $('say').value)) {
+      $('say').value = '';
+      $('replyForm').hidden = true;
+      $('replyNotice').textContent = 'Reply sent. It will arrive after a delay in simulated time.';
+      replyTarget = null;
+      saveNow();
+      renderInbox();
+    }
+  };
+  $('cancelReply').onclick = () => {
+    replyTarget = null;
+    $('replyForm').hidden = true;
     $('say').value = '';
   };
-  $('send').onclick = send;
-  $('say').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
 
   function frame(now) {
     const interval = realtime ? REAL_MS : SIM_MS;
@@ -143,7 +163,7 @@
   requestAnimationFrame(frame);
   // Download the decision log as JSON.
   $('export').onclick = () => {
-    const body = JSON.stringify({ exportedAt: new Date().toISOString(), tick: sim.tick, entries: sim.log }, null, 2);
+    const body = JSON.stringify({ exportedAt: new Date().toISOString(), tick: sim.tick, entries: sim.log, communicationEvents: sim.communication.events }, null, 2);
     const url = URL.createObjectURL(new Blob([body], { type: 'application/json' }));
     const a = document.createElement('a');
     a.href = url;

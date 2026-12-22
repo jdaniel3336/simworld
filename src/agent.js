@@ -1,5 +1,5 @@
 // Browser side of the AI: asks the server for a decision, validates it, and queues it.
-import { snapshot, validateAction, enqueueAction, logEntry, recordDecision } from './sim.js';
+import { snapshot, validateAction, enqueueAction, logEntry, recordDecision, setThought } from './sim.js';
 
 export const IDLE_CHECK_EVERY = 40; // ticks: ask at least this often, even when nothing has changed
 export const NEED_CHANGE = 0.1;     // a need moving this much counts as a change
@@ -11,7 +11,7 @@ export function createAgent() {
 // True while the character is walking, studying or resting.
 export function isBusy(sim) {
   const c = sim.character;
-  return c.path.length > 0 || !!c.focus || c.resting > 0;
+  return !!sim.communication.prayer || c.path.length > 0 || !!c.focus || c.resting > 0;
 }
 
 // Decide only when something has changed: something perceived, an action just finished,
@@ -27,7 +27,7 @@ export function shouldDecide(agent, sim) {
   return newInfo || finished || needMoved || sim.tick - agent.lastAsk >= IDLE_CHECK_EVERY;
 }
 
-export async function decide(agent, sim) {
+export async function decide(agent, sim, request = fetch) {
   agent.pending = true;
   agent.lastAsk = sim.tick;
   const state = snapshot(sim);
@@ -39,7 +39,7 @@ export async function decide(agent, sim) {
   let message = null;
   let raw = null;
   try {
-    const res = await fetch('/decide', {
+    const res = await request('/decide', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(state),
@@ -69,6 +69,7 @@ export async function decide(agent, sim) {
       raw,
       busy: state.busy,
       memory: state.memory,
+      communication: state.communication,
       offline,
       error: offline ? agent.error : null,
     });
@@ -83,7 +84,7 @@ export async function decide(agent, sim) {
 
 // Apply a decision from the AI or the offline policy. Returns the actions that passed validation.
 export function applyDecision(sim, data) {
-  if (data.thought) sim.character.thought = String(data.thought).slice(0, 300);
+  if (data.thought) setThought(sim, data.thought);
   const actions = Array.isArray(data.actions) ? data.actions : [];
   const accepted = [];
   for (const raw of actions.slice(0, 4)) {
@@ -93,19 +94,13 @@ export function applyDecision(sim, data) {
       accepted.push(a);
     }
   }
-  // The AI's message reaches the outside voice straight away, unless it is empty or repeats the last one.
-  const text = data.message ? String(data.message).slice(0, 500).trim() : '';
-  const lastAi = [...sim.inbox].reverse().find((m) => m.from === 'ai');
-  if (text && (!lastAi || lastAi.text !== text)) {
-    sim.inbox.push({ from: 'ai', text, tick: sim.tick });
-  }
   return accepted;
 }
 
 // Offline fallback: curious but simple. Used only when the server cannot reach the AI.
 function offlinePolicy(sim) {
   const near = sim.world.objects
-    .filter((o) => o.kind !== 'cabin')
+    .filter((o) => o.kind !== 'cabin' && Math.hypot(o.x - sim.character.x, o.y - sim.character.y) <= 8)
     .sort((a, b) => Math.hypot(a.x - sim.character.x, a.y - sim.character.y)
       - Math.hypot(b.x - sim.character.x, b.y - sim.character.y));
   const pick = near.find((o) => {

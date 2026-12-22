@@ -132,14 +132,14 @@ test('the decision log is capped at LOG_LIMIT, keeping the most recent entries',
   assert.equal(sim.log.at(-1).tick, LOG_LIMIT + 4);
 });
 
-test('an AI message identical to the last one is not added to the inbox again', () => {
+test('legacy AI message fields never deliver to the inbox', () => {
   const sim = createSim(7);
   applyDecision(sim, { message: 'Hello?' });
   applyDecision(sim, { message: 'Hello?' });
   applyDecision(sim, { message: '   ' });
   applyDecision(sim, {});
   applyDecision(sim, { message: 'Anyone there?' });
-  assert.deepEqual(sim.inbox.map((m) => m.text), ['Hello?', 'Anyone there?']);
+  assert.deepEqual(sim.inbox, []);
 });
 
 test('log entries include the raw reply, the busy state and the memory shown to the AI', async () => {
@@ -153,7 +153,7 @@ test('log entries include the raw reply, the busy state and the memory shown to 
   }
   const [entry] = sim.log;
   assert.equal(entry.raw, '{"thought":"x"}');
-  assert.deepEqual(entry.busy, { moving: false, focus: null, resting: false });
+  assert.deepEqual(entry.busy, { praying: false, moving: false, focus: null, resting: false });
   assert.deepEqual(entry.memory, []);
 });
 

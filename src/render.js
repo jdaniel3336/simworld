@@ -60,6 +60,22 @@ function drawRock(ctx, sx, sy) {
   ctx.fill();
 }
 
+function drawStandingStone(ctx, sx, sy) {
+  ctx.fillStyle = '#b7b6a2';
+  ctx.beginPath();
+  ctx.moveTo(sx - 10, sy + 5);
+  ctx.lineTo(sx - 8, sy - 31);
+  ctx.lineTo(sx + 3, sy - 38);
+  ctx.lineTo(sx + 11, sy - 29);
+  ctx.lineTo(sx + 9, sy + 5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#666b5e';
+  ctx.stroke();
+  ctx.fillStyle = '#6b8058';
+  ctx.fillRect(sx - 8, sy - 3, 16, 6);
+}
+
 function drawCabin(ctx, sx, sy) {
   // Walls
   ctx.fillStyle = '#7a4f2a';
@@ -169,9 +185,10 @@ export function render(sim, ctx, canvas, ui = {}) {
     }
   }
   tiles.sort((a, b) => (a.x + a.y) - (b.x + b.y));
+  const stone = world.objects.find((o) => o.id === 'standing-stone');
   for (const t of tiles) {
     const { sx, sy } = project(t.x, t.y, t.elevation);
-    const fill = grassColor(t.x, t.y, t.elevation);
+    const fill = stone && Math.abs(t.x - stone.x) <= 1 && Math.abs(t.y - stone.y) <= 1 ? '#839266' : grassColor(t.x, t.y, t.elevation);
     // Elevation side walls where the tile is higher than its south neighbour
     drawDiamond(ctx, sx, sy, fill, 'rgba(0,0,0,0.12)');
     if (t.elevation > 0) {
@@ -193,6 +210,7 @@ export function render(sim, ctx, canvas, ui = {}) {
       const cy = sy + TH / 2;
       if (o.kind === 'tree') drawTree(ctx, sx, cy);
       else if (o.kind === 'rock') drawRock(ctx, sx, cy);
+      else if (o.kind === 'standing stone') drawStandingStone(ctx, sx, cy);
       else if (o.kind === 'cabin') drawCabin(ctx, sx, cy);
     } });
   }

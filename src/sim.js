@@ -107,7 +107,171 @@ export function createWorld(seed = 7) {
       awareness: { shape: 0, taste: 0 },
     });
   }
-  return { tiles, objects, size: GRID };
+  const world = { tiles, objects, size: GRID, seed };
+  ensureLandmark(world);
+  return world;
+}
+
+// Add to an existing world without moving/removing any saved objects or changing ids.
+// Old saves lack a seed: their existing object layout provides a stable seed instead.
+export function ensureLandmark(world) {
+  const existing = world.objects.find((o) => o.id === 'standing-stone');
+  if (existing) return existing;
+  const seed = world.seed ?? world.objects.reduce((n, o) => (n + o.x * 41 + o.y * 97) >>> 0, 7);
+  const rng = makeRng(seed ^ 0x51a7);
+  const occupied = new Set(world.objects.map((o) => `${o.x},${o.y}`));
+  const candidates = [];
+  for (let y = 2; y < world.size - 2; y++) {
+    for (let x = 2; x < world.size - 2; x++) {
+      if (Math.hypot(x - CABIN.x, y - CABIN.y) < 10 || occupied.has(`${x},${y}`)) continue;
+      let space = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        if (!occupied.has(`${x + dx},${y + dy}`)) space++;
+      }
+      candidates.push({ x, y, space, order: rng() });
+    }
+  }
+  candidates.sort((a, b) => b.space - a.space || a.order - b.order);
+  const spot = candidates.find((p) => findPath(world, { x: CABIN.x, y: CABIN.y + 1 }, p));
+  if (!spot) return null; // A malformed/custom fully enclosed world is preserved, never carved up.
+  const stone = { id: 'standing-stone', kind: 'standing stone', x: spot.x, y: spot.y,
+    blocks: false, awareness: { shape: 0, texture: 0, stillness: 0 } };
+  world.objects.push(stone);
+  return stone;
+}
+
+export const COMMUNICATION_DEFAULTS = Object.freeze({
+  duration: 20, cooldown: 120, replyDelay: 15, discoveryThreshold: 0.75,
+  requireLandmark: true,
+});
+
+export function communicationConfig(input = {}) {
+  const out = { ...COMMUNICATION_DEFAULTS };
+  for (const key of ['duration', 'cooldown', 'replyDelay']) {
+    if (Number.isFinite(input[key])) out[key] = Math.max(key === 'cooldown' ? 0 : 1, Math.floor(input[key]));
+  }
+  if (Number.isFinite(input.discoveryThreshold)) out.discoveryThreshold = Math.max(0.02, Math.min(1, input.discoveryThreshold));
+  if (typeof input.requireLandmark === 'boolean') out.requireLandmark = input.requireLandmark;
+  return out;
+}
+
+export function createCommunication(config = {}) {
+  return { config: communicationConfig(config), seen: null, discovery: null, intention: null,
+    prayer: null, belief: '', lastCompletedAt: null, nextId: 1, events: [], inside: false };
+}
+
+export function atLandmark(sim) {
+  const stone = findObject(sim.world, 'standing-stone');
+  return !!stone && Math.abs(stone.x - sim.character.x) + Math.abs(stone.y - sim.character.y) <= 1;
+}
+
+const cleanText = (text) => typeof text === 'string' ? text.trim().slice(0, 500) : '';
+export const messageKey = (text) => cleanText(text).normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
+
+export function setThought(sim, text) {
+  const clean = cleanText(text).slice(0, 300);
+  if (!clean) return;
+  sim.character.thought = clean;
+  const history = sim.character.thoughtHistory;
+  if (history.at(-1)?.text !== clean) history.push({ tick: sim.tick, text: clean });
+  if (history.length > 100) history.splice(0, history.length - 100);
+}
+
+function communicationEvent(sim, type, data = {}) {
+  sim.communication.events.push({ tick: sim.tick, type, ...data });
+}
+
+export function interruptPrayer(sim, reason = 'voluntarily interrupted') {
+  const comm = sim.communication;
+  if (!comm.prayer) return;
+  communicationEvent(sim, 'abandoned', { text: comm.prayer.text, duration: sim.tick - comm.prayer.startedAt, reason });
+  comm.prayer = null;
+  recordOutcome(sim, 'pray', `interrupted: ${reason}; nothing sent`);
+}
+
+function startPrayer(sim, text) {
+  const comm = sim.communication, c = sim.character;
+  let reason;
+  if (!comm.discovery) reason = 'communication has not been discovered';
+  else if (comm.prayer) reason = 'already praying';
+  else if (!comm.intention) reason = 'no communication intention';
+  else if (!text) reason = 'choose the final words explicitly';
+  else if (comm.config.requireLandmark && !atLandmark(sim)) reason = 'not at the standing stone';
+  else if (comm.lastCompletedAt !== null && sim.tick - comm.lastCompletedAt < comm.config.cooldown) reason = 'recovery interval has not elapsed';
+  else if (sim.inbox.some((m) => m.kind === 'prayer' && messageKey(m.text) === messageKey(text))) reason = 'these words have already been delivered';
+  if (reason) {
+    recordOutcome(sim, 'pray', reason);
+    communicationEvent(sim, 'rejected', { reason, text });
+    return;
+  }
+  c.path = [];
+  c.focus = null;
+  c.resting = 0;
+  comm.prayer = { text, startedAt: sim.tick, duration: comm.config.duration, x: c.x, y: c.y,
+    intention: { ...comm.intention }, experiences: c.memory.slice(-5), outcomes: c.outcomes.slice(-5) };
+  recordOutcome(sim, 'pray', 'begun; nothing sent yet');
+  communicationEvent(sim, 'started', { text });
+}
+
+function updateCommunication(sim) {
+  const comm = sim.communication, c = sim.character;
+  const stone = findObject(sim.world, 'standing-stone');
+  if (stone && !comm.seen && Math.hypot(stone.x - c.x, stone.y - c.y) <= 8) {
+    comm.seen = { x: stone.x, y: stone.y, tick: sim.tick };
+    queuePerception(sim, 'A distinctive standing stone sits in a quiet clearing.');
+  }
+  const inside = atLandmark(sim);
+  if (inside && !comm.inside) communicationEvent(sim, 'visit');
+  comm.inside = inside;
+  const p = comm.prayer;
+  if (!p) return;
+  if (c.needs.energy < EXHAUSTED || c.resting > 0) return interruptPrayer(sim, 'needed rest');
+  if (c.x !== p.x || c.y !== p.y || c.path.length || (comm.config.requireLandmark && !inside)) return interruptPrayer(sim, 'left the prayer position');
+  if (sim.tick - p.startedAt < p.duration) return;
+  const id = `prayer-${comm.nextId++}`;
+  sim.inbox.push({ id, kind: 'prayer', from: 'ai', text: p.text, tick: sim.tick,
+    startedAt: p.startedAt, duration: sim.tick - p.startedAt });
+  remember(sim, { kind: 'prayer', source: 'experienced', prayerId: id, tick: sim.tick, text: p.text });
+  communicationEvent(sim, 'completed', { prayerId: id, text: p.text, duration: sim.tick - p.startedAt,
+    intention: p.intention, experiences: p.experiences, outcomes: p.outcomes });
+  comm.lastCompletedAt = sim.tick;
+  comm.prayer = null;
+  comm.intention = null;
+  recordOutcome(sim, 'pray', 'completed; words sent; no reply is guaranteed');
+  queuePerception(sim, 'Your communication is complete. There may or may not be a response.');
+}
+
+// A reply is visible to the observer now, but to the character only on delivery.
+export function sendCreatorReply(sim, prayerId, text) {
+  const prayer = sim.inbox.find((m) => m.kind === 'prayer' && m.id === prayerId);
+  const clean = cleanText(text);
+  if (!prayer || !clean || sim.inbox.some((m) => m.kind === 'creator_reply' && m.prayerId === prayerId)) return false;
+  const id = `reply-${prayerId}`;
+  const deliverAt = sim.tick + sim.communication.config.replyDelay;
+  sim.inbox.push({ id, kind: 'creator_reply', from: 'user', prayerId, text: clean, tick: sim.tick, deliverAt, perceivedAt: null });
+  sim.perceptionQueue.push({ deliverAt, kind: 'creator_reply', replyId: id, prayerId,
+    text: `A voice from beyond, following your earlier words "${prayer.text}", says: "${clean}"` });
+  return true;
+}
+
+// Only the character's experienced communications belong in its snapshot.
+export function communicationSnapshot(sim) {
+  const comm = sim.communication;
+  const history = sim.inbox.filter((m) => m.kind === 'prayer' || (m.kind === 'creator_reply' && m.perceivedAt !== null));
+  const experienced = history.slice(-12).map((m) => ({ kind: m.kind, id: m.id, prayerId: m.prayerId,
+    text: m.text, tick: m.kind === 'creator_reply' ? m.perceivedAt : m.tick }));
+  if (!comm.discovery) return null;
+  return { discovery: comm.discovery, intention: comm.intention, interpretation: comm.belief,
+    history: experienced, atLandmark: atLandmark(sim), landmark: comm.seen,
+    recoveryTicks: Math.max(0, comm.config.cooldown - (sim.tick - (comm.lastCompletedAt ?? -Infinity))),
+    praying: comm.prayer ? { text: comm.prayer.text, ticksRemaining: Math.max(0, comm.prayer.duration - (sim.tick - comm.prayer.startedAt)) } : null,
+    rules: comm.config,
+    actions: [
+      { type: 'intend_communication', text: '<your intention; revises any existing intention>' },
+      { type: 'abandon_communication' }, { type: 'pray', text: '<your final words>' },
+      { type: 'interrupt_prayer' }, { type: 'communication_belief', text: '<your revisable interpretation, not a verified fact>' },
+    ],
+  };
 }
 
 export function isBlocked(world, x, y) {
@@ -181,14 +345,16 @@ export function createCharacter() {
     focus: null,        // { objectId, attr, ticksLeft }
     resting: 0,
     thought: 'Where am I? The air smells of pine and the cabin door is open.',
+    thoughtHistory: [],
     memory: [],
     outcomes: [],       // recent results of actions: { tick, action, result }
   };
 }
 
-export function createSim(seed = 7) {
+export function createSim(seed = 7, config = {}) {
   return {
     tick: 0,
+    communication: createCommunication(config),
     world: createWorld(seed),
     character: createCharacter(),
     decisions: [],         // recent AI decisions: { tick, thought, actions, key }
@@ -266,6 +432,7 @@ function startMove(sim, action) {
   if (action.target) {
     const obj = findObject(sim.world, action.target);
     if (!obj) return 'target not found';
+    if (obj.id === 'standing-stone' && !sim.communication.seen) return 'target not observed';
     if (Math.abs(obj.x - c.x) + Math.abs(obj.y - c.y) <= 1) return 'already next to it';
     target = { x: obj.x, y: obj.y, allowBlocked: true };
   } else if (Number.isFinite(action.x) && Number.isFinite(action.y)) {
@@ -283,12 +450,37 @@ function startMove(sim, action) {
 // Apply one queued action at its start time.
 export function applyAction(sim, action) {
   const c = sim.character;
-  // Too exhausted to do anything but rest, talk or think.
-  if (c.needs.energy < EXHAUSTED && !['rest', 'say', 'think', 'wait'].includes(action.type)) {
+  // Communication controls are explicit and may also cancel an ongoing prayer.
+  const comm = sim.communication;
+  if (action.type === 'interrupt_prayer') { interruptPrayer(sim); return; }
+  if (action.type === 'abandon_communication') {
+    interruptPrayer(sim, 'intention abandoned');
+    comm.intention = null;
+    recordOutcome(sim, action.type, 'intention abandoned');
+    return;
+  }
+  if (action.type === 'intend_communication' || action.type === 'communication_belief') {
+    if (!comm.discovery) { recordOutcome(sim, action.type, 'communication has not been discovered'); return; }
+    const text = cleanText(action.text);
+    if (!text) return;
+    if (action.type === 'communication_belief') comm.belief = text;
+    else {
+      interruptPrayer(sim, 'intention revised');
+      comm.intention = { text, tick: sim.tick };
+      recordOutcome(sim, action.type, 'intention recorded; nothing sent');
+    }
+    return;
+  }
+  if (comm.prayer && ['move', 'focus', 'rest', 'eat', 'pick', 'drop', 'door'].includes(action.type)) interruptPrayer(sim, `chose ${action.type}`);
+  // Too exhausted to do anything but rest or think.
+  if (c.needs.energy < EXHAUSTED && !['rest', 'think', 'wait'].includes(action.type)) {
     recordOutcome(sim, action.type, 'too tired; resting first');
     return;
   }
   switch (action.type) {
+    case 'pray':
+      startPrayer(sim, cleanText(action.text));
+      break;
     case 'move': {
       const label = action.target ?? `${action.x},${action.y}`;
       recordOutcome(sim, `move ${label}`, startMove(sim, action));
@@ -297,6 +489,7 @@ export function applyAction(sim, action) {
     case 'focus': {
       const obj = findObject(sim.world, action.target);
       if (!obj) break;
+      if (obj.id === 'standing-stone' && !comm.seen) { recordOutcome(sim, 'focus', 'target not observed'); break; }
       const attr = action.attr && obj.awareness[action.attr] !== undefined
         ? action.attr : Object.keys(obj.awareness)[0];
       c.focus = { objectId: obj.id, attr, ticksLeft: Math.max(1, Math.min(60, action.ticks ?? 10)) };
@@ -366,11 +559,8 @@ export function applyAction(sim, action) {
       }
       break;
     }
-    case 'say':
-      sim.inbox.push({ from: 'ai', text: String(action.text ?? '').slice(0, 500), tick: sim.tick });
-      break;
     case 'think':
-      c.thought = String(action.text ?? '').slice(0, 300);
+      setThought(sim, action.text);
       break;
     default:
       break;
@@ -387,6 +577,8 @@ export function step(sim) {
   sim.actionQueue = sim.actionQueue.filter((q) => q.startAt > sim.tick);
   for (const q of ready) applyAction(sim, q.action);
 
+  if (sim.communication.prayer) c.path = [];
+
   // Movement: one tile per tick along the path.
   if (c.path.length) {
     const next = c.path.shift();
@@ -402,10 +594,19 @@ export function step(sim) {
   for (const obj of sim.world.objects) {
     const focused = c.focus && c.focus.objectId === obj.id;
     for (const attr of Object.keys(obj.awareness)) {
-      const isFocus = focused && c.focus.attr === attr && c.path.length === 0;
+      const isFocus = focused && c.focus.attr === attr && c.path.length === 0
+        && Math.abs(obj.x - c.x) + Math.abs(obj.y - c.y) <= 1;
       const before = obj.awareness[attr];
       updateAwareness(obj, attr, isFocus);
       if (isFocus) {
+        if (obj.id === 'standing-stone' && !sim.communication.discovery && obj.awareness[attr] >= sim.communication.config.discoveryThreshold) {
+          const discovery = { tick: sim.tick, object: obj.id, x: obj.x, y: obj.y,
+            text: 'Sustained attention here reveals an opportunity to address words beyond the immediate surroundings. Its source and meaning are uncertain.' };
+          sim.communication.discovery = discovery;
+          sim.communication.seen = sim.communication.seen ?? { x: obj.x, y: obj.y, tick: sim.tick };
+          remember(sim, { ...discovery, kind: 'communication_discovery', source: 'observed' });
+          queuePerception(sim, discovery.text);
+        }
         // Each milestone is announced once per object and attribute, the first time it is reached.
         obj.reached = obj.reached ?? {};
         for (const [level, text] of MILESTONES) {
@@ -443,6 +644,8 @@ export function step(sim) {
     recordOutcome(sim, 'rest', 'too tired; resting');
   }
 
+  updateCommunication(sim);
+
   // Needs drift; resting restores energy; the cabin restores comfort.
   c.needs.hunger = Math.min(1, c.needs.hunger + 0.002);
   c.needs.energy = c.resting > 0
@@ -465,7 +668,17 @@ export function step(sim) {
   // Deliver perceptions whose delay has elapsed.
   const delivered = sim.perceptionQueue.filter((p) => p.deliverAt <= sim.tick);
   sim.perceptionQueue = sim.perceptionQueue.filter((p) => p.deliverAt > sim.tick);
-  for (const p of delivered) sim.perceptions.push(p.text);
+  for (const p of delivered) {
+    sim.perceptions.push(p.text);
+    if (p.kind === 'creator_reply') {
+      const reply = sim.inbox.find((m) => m.id === p.replyId);
+      if (reply && reply.perceivedAt === null) {
+        reply.perceivedAt = sim.tick;
+        remember(sim, { kind: 'creator_reply', source: 'heard', prayerId: p.prayerId, tick: sim.tick, text: reply.text });
+        communicationEvent(sim, 'reply_perceived', { prayerId: p.prayerId, text: reply.text });
+      }
+    }
+  }
 
   return sim;
 }
@@ -494,10 +707,11 @@ export function snapshot(sim) {
     position: { x: c.x, y: c.y, elevation: sim.world.tiles[c.y][c.x].elevation },
     needs: c.needs,
     thought: c.thought,
-    busy: { moving: c.path.length > 0, focus: c.focus, resting: c.resting > 0 },
+    communication: communicationSnapshot(sim),
+    busy: { praying: !!sim.communication.prayer, moving: c.path.length > 0, focus: c.focus, resting: c.resting > 0 },
     perceptions: sim.perceptions.slice(-10),
     nearby: near,
-    recentInbox: sim.inbox.slice(-6),
+    recentInbox: sim.inbox.filter((m) => !m.kind).slice(-6),
     inventory: c.inventory.slice(),
     time: { tick: sim.tick, light: Number(lightAt(sim.tick).toFixed(2)), night: isNight(sim.tick) },
     memory: c.memory.slice(-MEMORY_IN_SNAPSHOT),
@@ -510,7 +724,7 @@ export function snapshot(sim) {
 }
 
 // Validate an action returned by the AI. Returns a safe action or null.
-const TYPES = new Set(['move', 'focus', 'rest', 'eat', 'pick', 'drop', 'door', 'say', 'think', 'wait']);
+const TYPES = new Set(['move', 'focus', 'rest', 'eat', 'pick', 'drop', 'door', 'think', 'wait', 'intend_communication', 'abandon_communication', 'pray', 'interrupt_prayer', 'communication_belief']);
 export function validateAction(a) {
   if (!a || typeof a !== 'object' || !TYPES.has(a.type)) return null;
   if (a.type === 'move') {
@@ -527,7 +741,8 @@ export function validateAction(a) {
   if (a.type === 'drop') return typeof a.item === 'string' ? { type: 'drop', item: a.item } : null;
   if (a.type === 'door') return typeof a.open === 'boolean' ? { type: 'door', open: a.open } : null;
   if (a.type === 'eat') return typeof a.target === 'string' ? { type: 'eat', target: a.target } : null;
-  if (a.type === 'say') return { type: 'say', text: String(a.text ?? '') };
+  if (['intend_communication', 'pray', 'communication_belief'].includes(a.type)) return cleanText(a.text) ? { type: a.type, text: cleanText(a.text) } : null;
+  if (['abandon_communication', 'interrupt_prayer'].includes(a.type)) return { type: a.type };
   if (a.type === 'think') return { type: 'think', text: String(a.text ?? '') };
   return { type: 'wait' };
 }
