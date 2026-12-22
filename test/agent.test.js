@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSim, logEntry, LOG_LIMIT } from '../src/sim.js';
-import { createAgent, decide, applyDecision } from '../src/agent.js';
+import { createAgent, decide, applyDecision, shouldDecide, NEED_CHANGE, IDLE_CHECK_EVERY } from '../src/agent.js';
 
 // Replace the global fetch with a stub whose response we control.
 function stubFetch(handler) {
@@ -130,4 +130,104 @@ test('the decision log is capped at LOG_LIMIT, keeping the most recent entries',
   assert.equal(sim.log.length, LOG_LIMIT);
   assert.equal(sim.log[0].tick, 5);
   assert.equal(sim.log.at(-1).tick, LOG_LIMIT + 4);
+});
+
+test('an AI message identical to the last one is not added to the inbox again', () => {
+  const sim = createSim(7);
+  applyDecision(sim, { message: 'Hello?' });
+  applyDecision(sim, { message: 'Hello?' });
+  applyDecision(sim, { message: '   ' });
+  applyDecision(sim, {});
+  applyDecision(sim, { message: 'Anyone there?' });
+  assert.deepEqual(sim.inbox.map((m) => m.text), ['Hello?', 'Anyone there?']);
+});
+
+test('log entries include the raw reply, the busy state and the memory shown to the AI', async () => {
+  const sim = createSim(7);
+  const agent = createAgent();
+  const restore = stubFetch(async () => okResponse({ thought: 'x', actions: [], raw: '{"thought":"x"}' }));
+  try {
+    await decide(agent, sim);
+  } finally {
+    restore();
+  }
+  const [entry] = sim.log;
+  assert.equal(entry.raw, '{"thought":"x"}');
+  assert.deepEqual(entry.busy, { moving: false, focus: null, resting: false });
+  assert.deepEqual(entry.memory, []);
+});
+
+test('offline decisions log a null raw reply', async () => {
+  const sim = createSim(7);
+  const agent = createAgent();
+  const restore = stubFetch(async () => { throw new TypeError('down'); });
+  try {
+    await decide(agent, sim);
+  } finally {
+    restore();
+  }
+  assert.equal(sim.log[0].raw, null);
+});
+
+test('shouldDecide asks on the first tick, then only when something changed', () => {
+  const sim = createSim(7);
+  const agent = createAgent();
+  assert.equal(shouldDecide(agent, sim), true, 'first decision');
+  agent.lastAsk = sim.tick;
+  agent.lastBusy = false;
+  agent.lastNeeds = { ...sim.character.needs };
+  assert.equal(shouldDecide(agent, sim), false, 'idle with nothing new: no request');
+  sim.perceptions.push('a bird');
+  assert.equal(shouldDecide(agent, sim), true, 'new perception');
+  sim.perceptions = [];
+  sim.character.needs.energy -= NEED_CHANGE * 1.5;
+  assert.equal(shouldDecide(agent, sim), true, 'need moved');
+  sim.character.needs.energy += NEED_CHANGE * 1.5;
+});
+
+test('shouldDecide asks when an action finishes, and at the fallback interval', () => {
+  const sim = createSim(7);
+  const agent = createAgent();
+  agent.lastAsk = sim.tick;
+  agent.lastBusy = true;
+  agent.lastNeeds = { ...sim.character.needs };
+  assert.equal(shouldDecide(agent, sim), true, 'was busy, now idle');
+  agent.lastBusy = false;
+  sim.tick += IDLE_CHECK_EVERY;
+  assert.equal(shouldDecide(agent, sim), true, 'fallback interval');
+});
+
+test('decide records busy state so the next check sees a finished action', async () => {
+  const sim = createSim(7);
+  const agent = createAgent();
+  const restore = stubFetch(async () => okResponse({ thought: 'ok', actions: [] }));
+  try {
+    await decide(agent, sim);
+  } finally {
+    restore();
+  }
+  assert.equal(agent.lastBusy, false);
+  assert.deepEqual(agent.lastNeeds, sim.character.needs);
+});
+
+test('an HTTP error from the server falls back to the offline wanderer and is logged', async () => {
+  const sim = createSim(7);
+  const agent = createAgent();
+  const restore = stubFetch(async () => ({
+    ok: false, status: 502, json: async () => ({ error: 'model reply was not valid JSON' }),
+  }));
+  try {
+    await decide(agent, sim);
+  } finally {
+    restore();
+  }
+  assert.equal(agent.mode, 'offline');
+  assert.equal(agent.error, 'model reply was not valid JSON');
+  assert.equal(sim.log[0].offline, true);
+});
+
+test('applyDecision accepts at most four actions from one decision', () => {
+  const sim = createSim(7);
+  const five = Array.from({ length: 5 }, () => ({ type: 'wait' }));
+  assert.equal(applyDecision(sim, { actions: five }).length, 4);
 });

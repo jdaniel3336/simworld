@@ -6,6 +6,23 @@ export const HILL_CENTER = { x: 20, y: 18 };
 export const CABIN = { x: 20, y: 17 };
 
 // Tuning
+export const BERRY_MAX = 3;           // berries on a bush when full
+export const BERRY_REGROW = 120;      // ticks for one berry to grow back
+export const EXHAUSTED = 0.15;        // energy below this forces rest
+export const FORCED_REST = 30;        // ticks of forced rest
+export const COMFORT_RANGE = 2;       // tiles from the cabin that count as comfortable
+export const DAY_LENGTH = 600;        // ticks in one day and night
+export const NIGHT_BELOW = 0.35;      // light below this is night
+export const NIGHT_DRAIN = 3;         // energy drains this many times faster at night
+
+// Light from 0 (darkest) to 1 (noon). Tick 0 is noon.
+export function lightAt(tick) {
+  return 0.5 + 0.5 * Math.cos((2 * Math.PI * tick) / DAY_LENGTH);
+}
+
+export function isNight(tick) {
+  return lightAt(tick) < NIGHT_BELOW;
+}
 export const AWARE_RATE = 0.02;   // growth per tick of focus: a += RATE * (1 + a)
 export const AWARE_DECAY = 0.002; // decay per tick when not focused
 export const ACTION_START_DELAY = 2; // ticks before an action begins
@@ -41,7 +58,7 @@ export function createWorld(seed = 7) {
   }
   const objects = [];
   objects.push({
-    id: 'cabin', kind: 'cabin', x: CABIN.x, y: CABIN.y, blocks: true,
+    id: 'cabin', kind: 'cabin', x: CABIN.x, y: CABIN.y, blocks: true, doorOpen: false,
     awareness: { walls: 0, roof: 0, door: 0 },
   });
   // Scatter trees across the forest, keeping the hilltop clear.
@@ -63,6 +80,31 @@ export function createWorld(seed = 7) {
     objects.push({
       id: nextId('rock'), kind: 'rock', x, y, blocks: true,
       awareness: { shape: 0, texture: 0 },
+    });
+  }
+  // Loose items on the ground: sticks and pine cones the character can pick up.
+  for (const [name, count] of [['stick', 15], ['pine cone', 10]]) {
+    for (let i = 0; i < count; i++) {
+      const x = Math.floor(rng() * GRID);
+      const y = Math.floor(rng() * GRID);
+      if (Math.hypot(x - CABIN.x, y - CABIN.y) < 2) continue;
+      if (objects.some((o) => o.x === x && o.y === y)) continue;
+      objects.push({
+        id: nextId('item'), kind: 'item', name, x, y, blocks: false,
+        awareness: { shape: 0 },
+      });
+    }
+  }
+  // Berry bushes: food for the character. Placed after the trees and rocks so their positions are unchanged.
+  for (let i = 0; i < 25; i++) {
+    const x = Math.floor(rng() * GRID);
+    const y = Math.floor(rng() * GRID);
+    if (Math.hypot(x - CABIN.x, y - CABIN.y) < 3) continue;
+    if (objects.some((o) => o.x === x && o.y === y)) continue;
+    objects.push({
+      id: nextId('berry'), kind: 'berries', x, y, blocks: true,
+      food: BERRY_MAX, regrow: 0,
+      awareness: { shape: 0, taste: 0 },
     });
   }
   return { tiles, objects, size: GRID };
@@ -112,6 +154,13 @@ function reconstruct(prev, endKey, startKey) {
   return steps;
 }
 
+// Awareness milestones: the text is perceived when the level is first reached.
+export const MILESTONES = [
+  [0.25, (attr, kind) => `You are beginning to notice the ${attr} of the ${kind}.`],
+  [0.5, (attr, kind) => `You have come to understand the ${attr} of the ${kind} well.`],
+  [0.75, (attr, kind) => `You are close to fully understanding the ${attr} of the ${kind}.`],
+];
+
 // Awareness: compounding growth while focused, slow decay otherwise.
 export function updateAwareness(obj, attr, focused) {
   const a = obj.awareness[attr] ?? 0;
@@ -127,11 +176,13 @@ export function createCharacter() {
   return {
     x: CABIN.x, y: CABIN.y + 1,
     needs: { energy: 0.8, hunger: 0.3, comfort: 0.6 },
+    inventory: [],      // names of items carried
     path: [],
     focus: null,        // { objectId, attr, ticksLeft }
     resting: 0,
     thought: 'Where am I? The air smells of pine and the cabin door is open.',
     memory: [],
+    outcomes: [],       // recent results of actions: { tick, action, result }
   };
 }
 
@@ -140,6 +191,7 @@ export function createSim(seed = 7) {
     tick: 0,
     world: createWorld(seed),
     character: createCharacter(),
+    decisions: [],         // recent AI decisions: { tick, thought, actions, key }
     actionQueue: [],       // { startAt, action }
     perceptionQueue: [],   // { deliverAt, text }
     perceptions: [],       // delivered, awaiting the next decision
@@ -175,34 +227,73 @@ export function logEntry(sim, entry) {
   if (sim.log.length > LOG_LIMIT) sim.log.splice(0, sim.log.length - LOG_LIMIT);
 }
 
+// Decision history: what the AI chose recently, so it can notice when it repeats itself.
+export const DECISION_HISTORY = 5;
+export const REPEAT_FLAG_AT = 3;   // identical decisions in a row before the AI is told
+
+export function recordDecision(sim, thought, actions) {
+  sim.decisions.push({ tick: sim.tick, thought, actions, key: JSON.stringify(actions) });
+  if (sim.decisions.length > DECISION_HISTORY) sim.decisions.splice(0, sim.decisions.length - DECISION_HISTORY);
+}
+
+// How many of the latest decisions in a row chose exactly the same actions.
+export function repeatRun(sim) {
+  const d = sim.decisions;
+  if (d.length === 0) return 0;
+  let n = 1;
+  while (n < d.length && d[d.length - 1 - n].key === d[d.length - 1].key) n++;
+  return n;
+}
+
+// Results of recent actions, so the AI can see what happened to what it asked for.
+export const OUTCOME_LIMIT = 10;
+
+export function recordOutcome(sim, action, result) {
+  const list = sim.character.outcomes;
+  list.push({ tick: sim.tick, action, result });
+  if (list.length > OUTCOME_LIMIT) list.splice(0, list.length - OUTCOME_LIMIT);
+}
+
 export function findObject(world, id) {
   return world.objects.find((o) => o.id === id);
 }
 
 // Resolve a target object id to a tile the character can stand next to.
+// Returns a short result the AI can read: 'on the way', or why the move did not start.
 function startMove(sim, action) {
   const c = sim.character;
   let target;
   if (action.target) {
     const obj = findObject(sim.world, action.target);
-    if (!obj) return;
+    if (!obj) return 'target not found';
+    if (Math.abs(obj.x - c.x) + Math.abs(obj.y - c.y) <= 1) return 'already next to it';
     target = { x: obj.x, y: obj.y, allowBlocked: true };
   } else if (Number.isFinite(action.x) && Number.isFinite(action.y)) {
+    if (c.x === action.x && c.y === action.y) return 'already there';
     target = { x: action.x, y: action.y };
   } else {
-    return;
+    return 'invalid target';
   }
   const path = findPath(sim.world, c, target);
-  if (path) c.path = path;
+  if (!path) return 'no route';
+  c.path = path;
+  return 'on the way';
 }
 
 // Apply one queued action at its start time.
 export function applyAction(sim, action) {
   const c = sim.character;
+  // Too exhausted to do anything but rest, talk or think.
+  if (c.needs.energy < EXHAUSTED && !['rest', 'say', 'think', 'wait'].includes(action.type)) {
+    recordOutcome(sim, action.type, 'too tired; resting first');
+    return;
+  }
   switch (action.type) {
-    case 'move':
-      startMove(sim, action);
+    case 'move': {
+      const label = action.target ?? `${action.x},${action.y}`;
+      recordOutcome(sim, `move ${label}`, startMove(sim, action));
       break;
+    }
     case 'focus': {
       const obj = findObject(sim.world, action.target);
       if (!obj) break;
@@ -211,15 +302,70 @@ export function applyAction(sim, action) {
       c.focus = { objectId: obj.id, attr, ticksLeft: Math.max(1, Math.min(60, action.ticks ?? 10)) };
       const adjacent = Math.abs(obj.x - c.x) + Math.abs(obj.y - c.y) <= 1;
       if (!adjacent) {
-        startMove(sim, { target: obj.id });
+        const result = startMove(sim, { target: obj.id });
         // No route to it: drop the focus rather than leave it hanging.
-        if (c.path.length === 0) c.focus = null;
+        if (c.path.length === 0) {
+          c.focus = null;
+          recordOutcome(sim, `focus ${obj.id}`, result);
+        }
       }
       break;
     }
     case 'rest':
       c.resting = Math.max(1, Math.min(60, action.ticks ?? 10));
       break;
+    case 'pick': {
+      const obj = findObject(sim.world, action.target);
+      if (!obj || obj.kind !== 'item') {
+        recordOutcome(sim, 'pick', 'nothing to pick up');
+      } else if (Math.abs(obj.x - c.x) + Math.abs(obj.y - c.y) > 1) {
+        recordOutcome(sim, `pick ${obj.id}`, 'not next to it');
+      } else {
+        sim.world.objects = sim.world.objects.filter((o) => o !== obj);
+        c.inventory.push(obj.name);
+        recordOutcome(sim, `pick ${obj.id}`, `picked up a ${obj.name}`);
+      }
+      break;
+    }
+    case 'drop': {
+      const i = c.inventory.indexOf(action.item);
+      if (i < 0) {
+        recordOutcome(sim, `drop ${action.item}`, 'you are not carrying that');
+      } else {
+        c.inventory.splice(i, 1);
+        sim.world.objects.push({
+          id: `dropped${sim.tick}-${sim.world.objects.length}`, kind: 'item', name: action.item,
+          x: c.x, y: c.y, blocks: false, awareness: { shape: 0 },
+        });
+        recordOutcome(sim, `drop ${action.item}`, 'dropped it here');
+      }
+      break;
+    }
+    case 'door': {
+      const cabin = findObject(sim.world, 'cabin');
+      if (Math.abs(cabin.x - c.x) + Math.abs(cabin.y - c.y) > 2) {
+        recordOutcome(sim, 'door', 'too far from the cabin');
+      } else {
+        cabin.doorOpen = action.open;
+        recordOutcome(sim, 'door', action.open ? 'opened the door' : 'closed the door');
+      }
+      break;
+    }
+    case 'eat': {
+      const obj = findObject(sim.world, action.target);
+      if (!obj || obj.kind !== 'berries') {
+        recordOutcome(sim, 'eat', 'no food there');
+      } else if (Math.abs(obj.x - c.x) + Math.abs(obj.y - c.y) > 1) {
+        recordOutcome(sim, `eat ${obj.id}`, 'not next to it');
+      } else if (obj.food <= 0) {
+        recordOutcome(sim, `eat ${obj.id}`, 'already picked clean');
+      } else {
+        obj.food--;
+        c.needs.hunger = Math.max(0, c.needs.hunger - 0.4);
+        recordOutcome(sim, `eat ${obj.id}`, `ate; ${obj.food} left on the bush`);
+      }
+      break;
+    }
     case 'say':
       sim.inbox.push({ from: 'ai', text: String(action.text ?? '').slice(0, 500), tick: sim.tick });
       break;
@@ -259,24 +405,62 @@ export function step(sim) {
       const isFocus = focused && c.focus.attr === attr && c.path.length === 0;
       const before = obj.awareness[attr];
       updateAwareness(obj, attr, isFocus);
-      if (isFocus && before < 0.5 && obj.awareness[attr] >= 0.5) {
-        queuePerception(sim, `You have come to understand the ${attr} of the ${obj.kind} well.`);
-        remember(sim, { tick: sim.tick, object: obj.id, kind: obj.kind, attr });
+      if (isFocus) {
+        // Each milestone is announced once per object and attribute, the first time it is reached.
+        obj.reached = obj.reached ?? {};
+        for (const [level, text] of MILESTONES) {
+          const key = `${attr}@${level}`;
+          if (before < level && obj.awareness[attr] >= level && !obj.reached[key]) {
+            obj.reached[key] = true;
+            c.focus.progressed = true;
+            queuePerception(sim, text(attr, obj.kind));
+            if (level === 0.5) remember(sim, { tick: sim.tick, object: obj.id, kind: obj.kind, attr });
+          }
+        }
       }
     }
   }
   // The focus timer only runs while standing still; walking does not use it up.
   if (c.focus && c.path.length === 0) {
     c.focus.ticksLeft--;
-    if (c.focus.ticksLeft <= 0) c.focus = null;
+    if (c.focus.ticksLeft <= 0) {
+      const done = c.focus;
+      const obj = findObject(sim.world, done.objectId);
+      c.focus = null;
+      const level = obj ? obj.awareness[done.attr].toFixed(2) : '?';
+      recordOutcome(sim, `focus ${done.objectId}`, `finished; ${done.attr} awareness is ${level}`);
+      if (!done.progressed) {
+        queuePerception(sim, `Nothing new came of studying the ${done.attr} of the ${obj ? obj.kind : 'thing'}.`);
+      }
+    }
   }
 
-  // Needs drift; resting restores energy.
+  // Exhaustion forces rest: the character stops what it was doing.
+  if (c.needs.energy < EXHAUSTED && c.resting === 0) {
+    c.resting = FORCED_REST;
+    c.path = [];
+    c.focus = null;
+    recordOutcome(sim, 'rest', 'too tired; resting');
+  }
+
+  // Needs drift; resting restores energy; the cabin restores comfort.
   c.needs.hunger = Math.min(1, c.needs.hunger + 0.002);
   c.needs.energy = c.resting > 0
     ? Math.min(1, c.needs.energy + 0.01)
-    : Math.max(0, c.needs.energy - 0.001);
+    : Math.max(0, c.needs.energy - 0.001 * (isNight(sim.tick) ? NIGHT_DRAIN : 1));
+  const nearCabin = Math.abs(CABIN.x - c.x) + Math.abs(CABIN.y - c.y) <= COMFORT_RANGE;
+  const cabinDoor = findObject(sim.world, 'cabin');
+  const warm = nearCabin ? (cabinDoor && cabinDoor.doorOpen ? 0.002 : 0.005) : -0.001;
+  c.needs.comfort = Math.min(1, Math.max(0, c.needs.comfort + warm));
   if (c.resting > 0) c.resting--;
+
+  // Berry bushes grow back one berry at a time.
+  for (const obj of sim.world.objects) {
+    if (obj.kind === 'berries' && obj.food < BERRY_MAX) {
+      obj.regrow++;
+      if (obj.regrow >= BERRY_REGROW) { obj.food++; obj.regrow = 0; }
+    }
+  }
 
   // Deliver perceptions whose delay has elapsed.
   const delivered = sim.perceptionQueue.filter((p) => p.deliverAt <= sim.tick);
@@ -300,6 +484,9 @@ export function snapshot(sim) {
     .filter((o) => Math.hypot(o.x - c.x, o.y - c.y) <= 8)
     .map((o) => ({
       id: o.id, kind: o.kind, x: o.x, y: o.y,
+      ...(o.food !== undefined ? { food: o.food } : {}),
+      ...(o.name !== undefined ? { name: o.name } : {}),
+      ...(o.doorOpen !== undefined ? { doorOpen: o.doorOpen } : {}),
       awareness: Object.fromEntries(Object.entries(o.awareness).map(([k, v]) => [k, Number(v.toFixed(2))])),
     }));
   return {
@@ -311,12 +498,19 @@ export function snapshot(sim) {
     perceptions: sim.perceptions.slice(-10),
     nearby: near,
     recentInbox: sim.inbox.slice(-6),
+    inventory: c.inventory.slice(),
+    time: { tick: sim.tick, light: Number(lightAt(sim.tick).toFixed(2)), night: isNight(sim.tick) },
     memory: c.memory.slice(-MEMORY_IN_SNAPSHOT),
+    outcomes: c.outcomes.slice(-5),
+    previousDecisions: sim.decisions.slice(-3).map((d) => ({ tick: d.tick, thought: d.thought, actions: d.actions })),
+    repeated: repeatRun(sim) >= REPEAT_FLAG_AT
+      ? { times: repeatRun(sim), note: 'You have chosen the same actions several times in a row with nothing new. Choose something different.' }
+      : null,
   };
 }
 
 // Validate an action returned by the AI. Returns a safe action or null.
-const TYPES = new Set(['move', 'focus', 'rest', 'say', 'think', 'wait']);
+const TYPES = new Set(['move', 'focus', 'rest', 'eat', 'pick', 'drop', 'door', 'say', 'think', 'wait']);
 export function validateAction(a) {
   if (!a || typeof a !== 'object' || !TYPES.has(a.type)) return null;
   if (a.type === 'move') {
@@ -329,6 +523,10 @@ export function validateAction(a) {
     return { type: 'focus', target: a.target, attr: typeof a.attr === 'string' ? a.attr : undefined, ticks: Number(a.ticks) || 10 };
   }
   if (a.type === 'rest') return { type: 'rest', ticks: Number(a.ticks) || 10 };
+  if (a.type === 'pick') return typeof a.target === 'string' ? { type: 'pick', target: a.target } : null;
+  if (a.type === 'drop') return typeof a.item === 'string' ? { type: 'drop', item: a.item } : null;
+  if (a.type === 'door') return typeof a.open === 'boolean' ? { type: 'door', open: a.open } : null;
+  if (a.type === 'eat') return typeof a.target === 'string' ? { type: 'eat', target: a.target } : null;
   if (a.type === 'say') return { type: 'say', text: String(a.text ?? '') };
   if (a.type === 'think') return { type: 'think', text: String(a.text ?? '') };
   return { type: 'wait' };

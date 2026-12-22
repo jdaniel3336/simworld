@@ -46,6 +46,10 @@ Each action is an object (never a plain string). Allowed actions:
 - {"type":"move","x":<int>,"y":<int>}      walk to a tile
 - {"type":"focus","target":"<object id>","attr":"<attribute>","ticks":<1-60>}  study something
 - {"type":"rest","ticks":<1-60>}
+- {"type":"eat","target":"<berry bush id>"}  pick a berry from a bush next to you (hunger falls)
+- {"type":"pick","target":"<item id>"}  pick up a loose item next to you
+- {"type":"drop","item":"<item name you carry>"}  put a carried item down where you stand
+- {"type":"door","open":true|false}  open or close the cabin door when you are near the cabin
 - {"type":"think","text":"..."}
 - {"type":"wait"}
 Use only object ids and attributes that appear in your state.`;
@@ -74,12 +78,12 @@ async function decide(stateJson) {
   if (!res.ok) return { status: 502, body: { error: data?.error ?? `Ollama HTTP ${res.status}` } };
   const text = data?.message?.content ?? '';
   try {
-    return { status: 200, body: JSON.parse(text) };
+    return { status: 200, body: { ...JSON.parse(text), raw: text } };
   } catch {
     const match = text.match(/\{[\s\S]*\}/);
     if (match) {
       try {
-        return { status: 200, body: JSON.parse(match[0]) };
+        return { status: 200, body: { ...JSON.parse(match[0]), raw: text } };
       } catch { /* fall through */ }
     }
     return { status: 502, body: { error: 'model reply was not valid JSON' } };

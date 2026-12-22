@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSim, step, enqueueAction, sendUserMessage } from '../src/sim.js';
+import { createSim, step, enqueueAction, sendUserMessage, snapshot } from '../src/sim.js';
 import { SAVE_VERSION, toSaveObject, fromSaveObject, loadOrCreate } from '../src/persist.js';
 
 // What the page does: stringify on save, parse on load.
@@ -58,4 +58,14 @@ test('loadOrCreate restores a saved sim', () => {
   const loaded = loadOrCreate(JSON.stringify(toSaveObject(sim)), 7);
   assert.equal(loaded.tick, sim.tick);
   assert.deepEqual(loaded.inbox, sim.inbox);
+});
+
+test('a save from before memory and outcomes existed loads with empty lists', () => {
+  const save = toSaveObject(busySim());
+  delete save.sim.character.memory;
+  delete save.sim.character.outcomes;
+  const loaded = fromSaveObject(JSON.parse(JSON.stringify(save)));
+  assert.deepEqual(loaded.character.memory, []);
+  assert.deepEqual(loaded.character.outcomes, []);
+  assert.doesNotThrow(() => snapshot(loaded));
 });

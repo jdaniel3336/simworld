@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createSim, step, enqueueAction, queuePerception, updateAwareness, findPath,
   validateAction, snapshot, sendUserMessage, findObject, ACTION_START_DELAY,
-  PERCEPTION_DELAY, AWARE_RATE, CABIN, remember, MEMORY_LIMIT, MEMORY_IN_SNAPSHOT, createWorld,
+  PERCEPTION_DELAY, AWARE_RATE, CABIN, remember, MEMORY_LIMIT, MEMORY_IN_SNAPSHOT, createWorld, applyAction, recordDecision, MILESTONES, BERRY_REGROW, FORCED_REST, lightAt, isNight, DAY_LENGTH, NIGHT_DRAIN, repeatRun, DECISION_HISTORY,
 } from '../src/sim.js';
 
 test('awareness grows faster the longer focus lasts (compounding)', () => {
@@ -153,4 +153,156 @@ test('snapshot exposes nearby objects and their awareness for the AI', () => {
   assert.ok(snap.nearby.length > 0);
   assert.ok(snap.nearby.every((o) => typeof o.id === 'string' && o.awareness));
   assert.ok(snap.position.elevation >= 0);
+});
+
+test('moves record why they did or did not start', () => {
+  const sim = createSim(7);
+  const tree = sim.world.objects.find((o) => o.kind === 'tree');
+  applyAction(sim, { type: 'move', x: sim.character.x, y: sim.character.y });
+  applyAction(sim, { type: 'move', target: 'nope' });
+  applyAction(sim, { type: 'move', x: tree.x, y: tree.y });
+  const results = sim.character.outcomes.map((o) => o.result);
+  assert.deepEqual(results, ['already there', 'target not found', 'no route']);
+});
+
+test('a finished focus records its result, and the snapshot shows recent outcomes', () => {
+  const sim = createSim(7);
+  const tree = sim.world.objects.find((o) => o.kind === 'tree');
+  sim.character.x = tree.x; sim.character.y = tree.y - 1;
+  applyAction(sim, { type: 'focus', target: tree.id, attr: 'bark', ticks: 2 });
+  for (let i = 0; i < 5; i++) step(sim);
+  const last = sim.character.outcomes.at(-1);
+  assert.equal(last.action, `focus ${tree.id}`);
+  assert.match(last.result, /^finished; bark awareness is /);
+  assert.ok(snapshot(sim).outcomes.length >= 1);
+});
+
+test('repeated identical decisions are counted and flagged to the AI', () => {
+  const sim = createSim(7);
+  const rest = [{ type: 'rest', ticks: 4 }];
+  recordDecision(sim, 'tired', rest);
+  recordDecision(sim, 'still tired', rest);
+  assert.equal(repeatRun(sim), 2);
+  assert.equal(snapshot(sim).repeated, null, 'two repeats are not yet flagged');
+  recordDecision(sim, 'again', rest);
+  assert.equal(snapshot(sim).repeated.times, 3);
+  recordDecision(sim, 'something new', [{ type: 'wait' }]);
+  assert.equal(repeatRun(sim), 1);
+  assert.equal(snapshot(sim).repeated, null, 'a different decision clears the flag');
+  assert.equal(snapshot(sim).previousDecisions.length, 3);
+});
+
+test('the decision history is capped', () => {
+  const sim = createSim(7);
+  for (let i = 0; i < DECISION_HISTORY + 4; i++) recordDecision(sim, `t${i}`, [{ type: 'wait' }]);
+  assert.equal(sim.decisions.length, DECISION_HISTORY);
+});
+
+test('awareness announces 25%, 50% and 75% once each while studying', () => {
+  const sim = createSim(7);
+  const tree = sim.world.objects.find((o) => o.kind === 'tree');
+  sim.character.x = tree.x; sim.character.y = tree.y - 1;
+  sim.character.focus = { objectId: tree.id, attr: 'shape', ticksLeft: 9999 };
+  for (let i = 0; i < 400 && tree.awareness.shape < 0.8; i++) step(sim);
+  for (let i = 0; i <= PERCEPTION_DELAY; i++) step(sim); // let the last announcement arrive
+  const milestoneTexts = sim.perceptions.filter((t) => /beginning to notice|understand|fully understanding/.test(t));
+  assert.equal(milestoneTexts.length, 3, 'one announcement per level');
+  assert.match(milestoneTexts[0], /beginning to notice/);
+  assert.match(milestoneTexts[2], /fully understanding/);
+});
+
+test('a focus session that reaches no milestone says nothing new came of it', () => {
+  const sim = createSim(7);
+  const tree = sim.world.objects.find((o) => o.kind === 'tree');
+  sim.character.x = tree.x; sim.character.y = tree.y - 1;
+  applyAction(sim, { type: 'focus', target: tree.id, attr: 'leaves', ticks: 2 });
+  for (let i = 0; i < 5; i++) step(sim);
+  assert.ok(sim.perceptions.some((t) => /Nothing new came of studying the leaves/.test(t)));
+});
+
+test('eating a berry from beside the bush lowers hunger and uses one berry', () => {
+  const sim = createSim(7);
+  const bush = sim.world.objects.find((o) => o.kind === 'berries');
+  sim.character.x = bush.x; sim.character.y = bush.y - 1;
+  sim.character.needs.hunger = 0.9;
+  const food = bush.food;
+  applyAction(sim, { type: 'eat', target: bush.id });
+  assert.equal(bush.food, food - 1);
+  assert.ok(Math.abs(sim.character.needs.hunger - 0.5) < 1e-9);
+});
+
+test('berry bushes grow back one berry at a time', () => {
+  const sim = createSim(7);
+  const bush = sim.world.objects.find((o) => o.kind === 'berries');
+  bush.food = 0;
+  for (let i = 0; i < BERRY_REGROW; i++) step(sim);
+  assert.equal(bush.food, 1);
+});
+
+test('exhaustion forces rest, and other actions are refused until it passes', () => {
+  const sim = createSim(7);
+  sim.character.needs.energy = 0.1;
+  step(sim);
+  assert.ok(sim.character.resting >= FORCED_REST - 1, 'forced rest started');
+  applyAction(sim, { type: 'move', x: 1, y: 1 });
+  assert.equal(sim.character.path.length, 0, 'move refused while exhausted');
+  assert.equal(sim.character.outcomes.at(-1).result, 'too tired; resting first');
+});
+
+test('comfort rises near the cabin and falls away from it', () => {
+  const near = createSim(7);
+  near.character.needs.comfort = 0.5;
+  for (let i = 0; i < 10; i++) step(near);
+  assert.ok(near.character.needs.comfort > 0.5);
+
+  const far = createSim(7);
+  far.character.x = 0; far.character.y = 39;
+  far.character.needs.comfort = 0.5;
+  for (let i = 0; i < 10; i++) step(far);
+  assert.ok(far.character.needs.comfort < 0.5);
+});
+
+test('the day has a light cycle: noon is bright, midnight is dark', () => {
+  assert.equal(lightAt(0), 1);
+  assert.ok(Math.abs(lightAt(DAY_LENGTH / 2)) < 1e-9);
+  assert.equal(isNight(0), false);
+  assert.equal(isNight(DAY_LENGTH / 2), true);
+  const sim = createSim(7);
+  sim.tick = DAY_LENGTH / 2;
+  assert.equal(snapshot(sim).time.night, true);
+});
+
+test('energy drains faster at night than by day', () => {
+  const day = createSim(7);
+  const night = createSim(7);
+  night.tick = DAY_LENGTH / 2 - 1;
+  const d0 = day.character.needs.energy, n0 = night.character.needs.energy;
+  for (let i = 0; i < 10; i++) { step(day); step(night); }
+  const dayDrop = d0 - day.character.needs.energy;
+  const nightDrop = n0 - night.character.needs.energy;
+  assert.ok(nightDrop > dayDrop * (NIGHT_DRAIN - 0.5), `night ${nightDrop} vs day ${dayDrop}`);
+});
+
+test('an item can be picked up, carried, and dropped again', () => {
+  const sim = createSim(7);
+  const item = sim.world.objects.find((o) => o.kind === 'item');
+  sim.character.x = item.x; sim.character.y = item.y;
+  applyAction(sim, { type: 'pick', target: item.id });
+  assert.deepEqual(sim.character.inventory, [item.name]);
+  assert.equal(findObject(sim.world, item.id), undefined, 'gone from the ground');
+  applyAction(sim, { type: 'drop', item: item.name });
+  assert.deepEqual(sim.character.inventory, []);
+  assert.ok(sim.world.objects.some((o) => o.kind === 'item' && o.name === item.name && o.x === item.x && o.y === item.y));
+});
+
+test('the cabin door opens and closes only when the character is near the cabin', () => {
+  const sim = createSim(7);
+  const cabin = findObject(sim.world, 'cabin');
+  sim.character.x = 0; sim.character.y = 39;
+  applyAction(sim, { type: 'door', open: true });
+  assert.equal(cabin.doorOpen, false, 'too far to open it');
+  sim.character.x = cabin.x; sim.character.y = cabin.y + 1;
+  applyAction(sim, { type: 'door', open: true });
+  assert.equal(cabin.doorOpen, true);
+  assert.equal(snapshot(sim).nearby.find((o) => o.id === 'cabin').doorOpen, true);
 });

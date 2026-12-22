@@ -1,5 +1,5 @@
 // RuneScape-style view: isometric tile grid, camera follows the character from behind and above.
-import { elevationAt } from './sim.js';
+import { elevationAt, lightAt } from './sim.js';
 
 const TW = 56;   // tile width on screen
 const TH = 28;   // tile height on screen
@@ -220,6 +220,13 @@ export function render(sim, ctx, canvas, ui = {}) {
 
   if (ui.thought) drawThought(ctx, cam.sx, cam.sy + TH / 2, ui.thought);
   ctx.restore();
+
+  // Night: darken the scene by the simulation's clock. The HUD below stays bright.
+  const dark = 1 - lightAt(sim.tick);
+  if (dark > 0.02) {
+    ctx.fillStyle = `rgba(5, 10, 40, ${(dark * 0.6).toFixed(3)})`;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
 
   // HUD: awareness of the focused object
   if (c.focus) {
