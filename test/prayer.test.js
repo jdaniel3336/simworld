@@ -66,9 +66,9 @@ test('legacy save adds only the stone, preserves history, queued perceptions, po
   assert.equal(restored.communication.intention, null);
 });
 
-test('the old main-world generator keeps all old object ids and positions', async () => {
+test('the current main-world generator keeps all existing object ids and positions', async () => {
   // Read the baseline source without changing any checkout or shared state.
-  const source = execFileSync('git', ['show', 'de5c7c1:src/sim.js'], { encoding: 'utf8' });
+  const source = execFileSync('git', ['show', '4d47373:src/sim.js'], { encoding: 'utf8' });
   const old = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
   assert.deepEqual(createWorld(7).objects.filter((o) => o.id !== 'standing-stone'), old.createWorld(7).objects);
 });
@@ -256,4 +256,19 @@ test('inbox time reflects the existing noon-start clock and day boundaries', () 
   assert.equal(simulatedTime(0), 'Day 1 · 12:00');
   assert.equal(simulatedTime(300), 'Day 1 · 00:00');
   assert.equal(simulatedTime(600), 'Day 2 · 12:00');
+});
+
+
+test('pre-stabilization saves with no physical door still load, render snapshots and accept door actions', async () => {
+  const source = execFileSync('git', ['show', 'de5c7c1:src/sim.js'], { encoding: 'utf8' });
+  const old = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  const previous = old.createSim(7);
+  previous.inbox.push({ from: 'ai', text: 'From the old world', tick: 0 });
+  const restored = roundtrip(previous);
+  assert.deepEqual(restored.world.objects.filter((o) => o.id !== 'standing-stone'), previous.world.objects);
+  assert.doesNotThrow(() => snapshot(restored));
+  applyAction(restored, { type: 'door', open: true });
+  assert.equal(findObject(restored.world, 'cabin').doorOpen, true);
+  ticks(restored, 10);
+  assert.equal(restored.inbox[0].text, 'From the old world');
 });

@@ -45,7 +45,7 @@ function drawTree(ctx, sx, sy) {
   ctx.fill();
   ctx.fillStyle = '#3f8a37';
   ctx.beginPath();
-  ctx.arc(sx - 4, sy - 38, 9, 0, Math.PI * 2);
+  ctx.arc(sx - 4, sy - 51, 9, 0, Math.PI * 2);
   ctx.fill();
 }
 
@@ -64,9 +64,9 @@ function drawStandingStone(ctx, sx, sy) {
   ctx.fillStyle = '#b7b6a2';
   ctx.beginPath();
   ctx.moveTo(sx - 10, sy + 5);
-  ctx.lineTo(sx - 8, sy - 31);
-  ctx.lineTo(sx + 3, sy - 38);
-  ctx.lineTo(sx + 11, sy - 29);
+  ctx.lineTo(sx - 8, sy - 44);
+  ctx.lineTo(sx + 3, sy - 51);
+  ctx.lineTo(sx + 11, sy - 42);
   ctx.lineTo(sx + 9, sy + 5);
   ctx.closePath();
   ctx.fill();
@@ -74,6 +74,33 @@ function drawStandingStone(ctx, sx, sy) {
   ctx.stroke();
   ctx.fillStyle = '#6b8058';
   ctx.fillRect(sx - 8, sy - 3, 16, 6);
+}
+
+// A wall block: a box on the tile, with its top face at height h.
+function drawWall(ctx, sx, sy) {
+  const h = 16;
+  ctx.fillStyle = '#5a3c20';
+  ctx.beginPath();
+  ctx.moveTo(sx - TW / 2, sy + TH / 2 - h);
+  ctx.lineTo(sx, sy + TH - h);
+  ctx.lineTo(sx, sy + TH);
+  ctx.lineTo(sx - TW / 2, sy + TH / 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#7a5530';
+  ctx.beginPath();
+  ctx.moveTo(sx + TW / 2, sy + TH / 2 - h);
+  ctx.lineTo(sx, sy + TH - h);
+  ctx.lineTo(sx, sy + TH);
+  ctx.lineTo(sx + TW / 2, sy + TH / 2);
+  ctx.closePath();
+  ctx.fill();
+  drawDiamond(ctx, sx, sy - h, '#8c6a3d');
+}
+
+// The doorway: a dark panel when shut, an open black gap when open.
+function drawDoor(ctx, sx, sy, open) {
+  drawDiamond(ctx, sx, sy - 16, open ? '#120c06' : '#4a2f16');
 }
 
 function drawCabin(ctx, sx, sy) {
@@ -212,6 +239,8 @@ export function render(sim, ctx, canvas, ui = {}) {
       else if (o.kind === 'rock') drawRock(ctx, sx, cy);
       else if (o.kind === 'standing stone') drawStandingStone(ctx, sx, cy);
       else if (o.kind === 'cabin') drawCabin(ctx, sx, cy);
+      else if (o.kind === 'wall') drawWall(ctx, sx, cy);
+      else if (o.kind === 'door') drawDoor(ctx, sx, cy, o.open);
     } });
   }
   drawables.push({ depth: c.x + c.y + 0.5, draw: () => {

@@ -2,5 +2,9 @@
   "name": "existence-sim",
   "private": true,
   "type": "module",
-  "scripts": { "start": "node server.js", "test": "node --test test/*.test.js" }
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "eval": "node scripts/eval.mjs"
+  }
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createSim, step, enqueueAction, queuePerception, updateAwareness, findPath,
   validateAction, snapshot, sendUserMessage, findObject, ACTION_START_DELAY,
-  PERCEPTION_DELAY, AWARE_RATE, CABIN, remember, MEMORY_LIMIT, MEMORY_IN_SNAPSHOT, createWorld, applyAction, recordDecision, MILESTONES, BERRY_REGROW, FORCED_REST, lightAt, isNight, DAY_LENGTH, NIGHT_DRAIN, repeatRun, DECISION_HISTORY,
+  PERCEPTION_DELAY, AWARE_RATE, CABIN, remember, MEMORY_LIMIT, MEMORY_IN_SNAPSHOT, createWorld, applyAction, recordDecision, MILESTONES, BERRY_REGROW, FORCED_REST, lightAt, isNight, DAY_LENGTH, NIGHT_DRAIN, FAILURE_MEMORY, buildOptions, describeDoing, describeNeeds, isBlocked, repeatRun, DECISION_HISTORY,
 } from '../src/sim.js';
 
 test('awareness grows faster the longer focus lasts (compounding)', () => {
@@ -162,7 +162,7 @@ test('moves record why they did or did not start', () => {
   applyAction(sim, { type: 'move', target: 'nope' });
   applyAction(sim, { type: 'move', x: tree.x, y: tree.y });
   const results = sim.character.outcomes.map((o) => o.result);
-  assert.deepEqual(results, ['already there', 'target not found', 'no route']);
+  assert.deepEqual(results, ['already there', 'target not found', 'that tile is blocked']);
 });
 
 test('a finished focus records its result, and the snapshot shows recent outcomes', () => {
@@ -305,4 +305,88 @@ test('the cabin door opens and closes only when the character is near the cabin'
   applyAction(sim, { type: 'door', open: true });
   assert.equal(cabin.doorOpen, true);
   assert.equal(snapshot(sim).nearby.find((o) => o.id === 'cabin').doorOpen, true);
+});
+
+test('two failed moves to the same target make the character avoid it for a while', () => {
+  const sim = createSim(7);
+  const tree = sim.world.objects.find((o) => o.kind === 'tree');
+  applyAction(sim, { type: 'move', x: tree.x, y: tree.y });
+  applyAction(sim, { type: 'move', x: tree.x, y: tree.y });
+  assert.equal(snapshot(sim).failures.length, 1, 'failure remembered with its cause');
+  assert.equal(snapshot(sim).failures[0].cause, 'that tile is blocked');
+  applyAction(sim, { type: 'move', x: tree.x, y: tree.y });
+  assert.match(sim.character.outcomes.at(-1).result, /^avoided: that tile is blocked 2 times already/);
+  for (let i = 0; i < FAILURE_MEMORY + 1; i++) step(sim);
+  assert.equal(snapshot(sim).failures.length, 0, 'forgotten after the memory runs out');
+});
+
+test('the snapshot says which objects are blocked and how many steps away they are', () => {
+  const sim = createSim(7);
+  const tree = sim.world.objects.find((o) => o.kind === 'tree');
+  const snap = snapshot(sim);
+  const treeEntry = snap.nearby.find((o) => o.id === tree.id);
+  if (treeEntry) assert.equal(treeEntry.blocked, true);
+  assert.ok(snap.nearby.every((o) => o.steps === null || Number.isInteger(o.steps)));
+  const cabin = snap.nearby.find((o) => o.kind === 'cabin');
+  assert.ok(cabin, 'cabin is listed');
+  assert.equal(cabin.blocked, false, 'the interior is not blocked');
+  assert.ok(!snap.nearby.some((o) => o.kind === 'wall'), 'walls are not listed as objects');
+});
+
+test('options list real, usable actions from where the character stands', () => {
+  const sim = createSim(7);
+  const bush = sim.world.objects.find((o) => o.kind === 'berries');
+  sim.character.x = bush.x; sim.character.y = bush.y - 1;
+  const options = buildOptions(sim);
+  assert.ok(options.some((o) => o.includes(`eat ${bush.id}`)), 'eat offered beside a bush');
+  assert.ok(options.some((o) => o.includes('"type":"rest"')), 'rest always offered');
+
+  const far = createSim(7);
+  far.character.x = 0; far.character.y = 39;
+  const farOptions = buildOptions(far);
+  assert.ok(!farOptions.some((o) => o.startsWith('eat ')), 'no eat when no bush is near');
+  assert.ok(!farOptions.some((o) => o.includes('"type":"door"')), 'no door when far from the cabin');
+});
+
+test('the body says what it is doing, in words', () => {
+  const sim = createSim(7);
+  assert.equal(describeDoing(sim), 'standing still');
+  const tree = sim.world.objects.find((o) => o.kind === 'tree');
+  sim.character.x = tree.x; sim.character.y = tree.y - 1;
+  applyAction(sim, { type: 'focus', target: tree.id, attr: 'bark', ticks: 5 });
+  step(sim);
+  assert.match(describeDoing(sim), /studying the bark of the tree/);
+});
+
+test('needs are described in words at each threshold', () => {
+  const low = describeNeeds({ hunger: 0.1, energy: 0.9, comfort: 0.9 });
+  assert.deepEqual(low, { hunger: 'not hungry', energy: 'rested', comfort: 'warm and at ease' });
+  const high = describeNeeds({ hunger: 0.95, energy: 0.1, comfort: 0.1 });
+  assert.deepEqual(high, { hunger: 'very hungry, weak', energy: 'exhausted', comfort: 'cold and unsettled' });
+  assert.equal(describeNeeds({ hunger: 0.7, energy: 0.5, comfort: 0.5 }).hunger, 'hungry');
+});
+
+test('the walls block movement, and the door blocks only while it is shut', () => {
+  const sim = createSim(7);
+  const cabin = findObject(sim.world, 'cabin');
+  const wall = sim.world.objects.find((o) => o.kind === 'wall');
+  assert.equal(isBlocked(sim.world, wall.x, wall.y), true, 'a wall blocks');
+  const inside = { x: cabin.x, y: cabin.y };
+  const outside = { x: CABIN.x, y: CABIN.y + 3 };
+  assert.equal(findPath(sim.world, outside, inside, ), null, 'no way in while the door is shut');
+
+  applyAction(sim, { type: 'door', open: true });
+  const inPath = findPath(sim.world, outside, inside);
+  assert.ok(inPath && inPath.length > 0, 'the open door lets the character in');
+  assert.ok(!inPath.some((p) => wall.x === p.x && wall.y === p.y));
+});
+
+test('studying something with nothing to learn about it does not crash the simulation', () => {
+  const sim = createSim(7);
+  const door = findObject(sim.world, 'door');
+  sim.character.x = door.x; sim.character.y = door.y - 1;
+  applyAction(sim, { type: 'focus', target: 'door', ticks: 5 });
+  assert.equal(sim.character.focus, null);
+  assert.equal(sim.character.outcomes.at(-1).result, 'there is nothing to study about that');
+  assert.doesNotThrow(() => { for (let i = 0; i < 5; i++) step(sim); });
 });

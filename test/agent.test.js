@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createSim, logEntry, LOG_LIMIT } from '../src/sim.js';
-import { createAgent, decide, applyDecision, shouldDecide, NEED_CHANGE, IDLE_CHECK_EVERY } from '../src/agent.js';
+import { createAgent, decide, applyDecision, shouldDecide, messageRejectReason, NEED_CHANGE, IDLE_CHECK_EVERY } from '../src/agent.js';
 
 // Replace the global fetch with a stub whose response we control.
 function stubFetch(handler) {
@@ -230,4 +230,31 @@ test('applyDecision accepts at most four actions from one decision', () => {
   const sim = createSim(7);
   const five = Array.from({ length: 5 }, () => ({ type: 'wait' }));
   assert.equal(applyDecision(sim, { actions: five }).length, 4);
+});
+
+test('a message claiming an action the decision did not include is not sent, and the log says why', async () => {
+  const sim = createSim(7);
+  applyDecision(sim, { message: 'I just ate a berry.', actions: [{ type: 'wait' }] });
+  assert.deepEqual(sim.inbox, [], 'not sent');
+  const sim2 = createSim(7);
+  applyDecision(sim2, { message: 'I just ate a berry.', actions: [{ type: 'eat', target: 'berry1' }] });
+  assert.equal(sim2.inbox.length, 0, 'even an accompanying action cannot bypass prayer');
+});
+
+test('legacy message diagnostics explain that every direct message is disabled', () => {
+  assert.match(messageRejectReason('The door is closed and the sky is grey.', []), /direct messages disabled/);
+  assert.match(messageRejectReason('I am opening the door now.', []), /completed prayer/);
+});
+
+test('a decision that claims an action it did not take is logged with a reason', async () => {
+  const sim = createSim(7);
+  const agent = createAgent();
+  const restore = stubFetch(async () => okResponse({ thought: 'x', actions: [], message: 'I am walking to the stream.' }));
+  try {
+    await decide(agent, sim);
+  } finally {
+    restore();
+  }
+  assert.match(sim.log[0].messageRejected, /completed prayer/);
+  assert.equal(sim.inbox.length, 0);
 });

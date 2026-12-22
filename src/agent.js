@@ -37,6 +37,7 @@ export async function decide(agent, sim, request = fetch) {
   let accepted = [];
   let offline = false;
   let message = null;
+  let messageRejected = null;
   let raw = null;
   try {
     const res = await request('/decide', {
@@ -48,6 +49,7 @@ export async function decide(agent, sim, request = fetch) {
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     accepted = applyDecision(sim, data);
     message = data.message ? String(data.message).slice(0, 500) : null;
+    messageRejected = message ? messageRejectReason(message.trim(), accepted) : null;
     raw = typeof data.raw === 'string' ? data.raw : null;
     agent.error = null;
     agent.mode = 'ai';
@@ -66,6 +68,7 @@ export async function decide(agent, sim, request = fetch) {
       thought: sim.character.thought,
       actions: accepted,
       message,
+      messageRejected,
       raw,
       busy: state.busy,
       memory: state.memory,
@@ -80,6 +83,11 @@ export async function decide(agent, sim, request = fetch) {
     sim.perceptions = sim.perceptions.slice(seen);
     agent.pending = false;
   }
+}
+
+// Kept as a diagnostic for existing evaluation consumers. No direct message can deliver.
+export function messageRejectReason(text) {
+  return text ? 'direct messages disabled; only a completed prayer delivers words' : null;
 }
 
 // Apply a decision from the AI or the offline policy. Returns the actions that passed validation.
