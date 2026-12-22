@@ -47,6 +47,9 @@ Each action is an object (never a plain string). Allowed actions:
 - {"type":"focus","target":"<object id>","attr":"<attribute>","ticks":<1-60>}  study something
 - {"type":"rest","ticks":<1-60>}
 - {"type":"eat","target":"<berry bush id>"}  pick a berry from a bush next to you (hunger falls)
+- {"type":"pick","target":"<item id>"}  pick up a loose item next to you
+- {"type":"drop","item":"<item name you carry>"}  put a carried item down where you stand
+- {"type":"door","open":true|false}  open or close the cabin door when you are near the cabin
 - {"type":"think","text":"..."}
 - {"type":"wait"}
 Use only object ids and attributes that appear in your state.`;

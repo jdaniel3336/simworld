@@ -282,3 +282,27 @@ test('energy drains faster at night than by day', () => {
   const nightDrop = n0 - night.character.needs.energy;
   assert.ok(nightDrop > dayDrop * (NIGHT_DRAIN - 0.5), `night ${nightDrop} vs day ${dayDrop}`);
 });
+
+test('an item can be picked up, carried, and dropped again', () => {
+  const sim = createSim(7);
+  const item = sim.world.objects.find((o) => o.kind === 'item');
+  sim.character.x = item.x; sim.character.y = item.y;
+  applyAction(sim, { type: 'pick', target: item.id });
+  assert.deepEqual(sim.character.inventory, [item.name]);
+  assert.equal(findObject(sim.world, item.id), undefined, 'gone from the ground');
+  applyAction(sim, { type: 'drop', item: item.name });
+  assert.deepEqual(sim.character.inventory, []);
+  assert.ok(sim.world.objects.some((o) => o.kind === 'item' && o.name === item.name && o.x === item.x && o.y === item.y));
+});
+
+test('the cabin door opens and closes only when the character is near the cabin', () => {
+  const sim = createSim(7);
+  const cabin = findObject(sim.world, 'cabin');
+  sim.character.x = 0; sim.character.y = 39;
+  applyAction(sim, { type: 'door', open: true });
+  assert.equal(cabin.doorOpen, false, 'too far to open it');
+  sim.character.x = cabin.x; sim.character.y = cabin.y + 1;
+  applyAction(sim, { type: 'door', open: true });
+  assert.equal(cabin.doorOpen, true);
+  assert.equal(snapshot(sim).nearby.find((o) => o.id === 'cabin').doorOpen, true);
+});

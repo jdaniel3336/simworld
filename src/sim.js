@@ -58,7 +58,7 @@ export function createWorld(seed = 7) {
   }
   const objects = [];
   objects.push({
-    id: 'cabin', kind: 'cabin', x: CABIN.x, y: CABIN.y, blocks: true,
+    id: 'cabin', kind: 'cabin', x: CABIN.x, y: CABIN.y, blocks: true, doorOpen: false,
     awareness: { walls: 0, roof: 0, door: 0 },
   });
   // Scatter trees across the forest, keeping the hilltop clear.
@@ -81,6 +81,19 @@ export function createWorld(seed = 7) {
       id: nextId('rock'), kind: 'rock', x, y, blocks: true,
       awareness: { shape: 0, texture: 0 },
     });
+  }
+  // Loose items on the ground: sticks and pine cones the character can pick up.
+  for (const [name, count] of [['stick', 15], ['pine cone', 10]]) {
+    for (let i = 0; i < count; i++) {
+      const x = Math.floor(rng() * GRID);
+      const y = Math.floor(rng() * GRID);
+      if (Math.hypot(x - CABIN.x, y - CABIN.y) < 2) continue;
+      if (objects.some((o) => o.x === x && o.y === y)) continue;
+      objects.push({
+        id: nextId('item'), kind: 'item', name, x, y, blocks: false,
+        awareness: { shape: 0 },
+      });
+    }
   }
   // Berry bushes: food for the character. Placed after the trees and rocks so their positions are unchanged.
   for (let i = 0; i < 25; i++) {
@@ -163,6 +176,7 @@ export function createCharacter() {
   return {
     x: CABIN.x, y: CABIN.y + 1,
     needs: { energy: 0.8, hunger: 0.3, comfort: 0.6 },
+    inventory: [],      // names of items carried
     path: [],
     focus: null,        // { objectId, attr, ticksLeft }
     resting: 0,
@@ -300,6 +314,43 @@ export function applyAction(sim, action) {
     case 'rest':
       c.resting = Math.max(1, Math.min(60, action.ticks ?? 10));
       break;
+    case 'pick': {
+      const obj = findObject(sim.world, action.target);
+      if (!obj || obj.kind !== 'item') {
+        recordOutcome(sim, 'pick', 'nothing to pick up');
+      } else if (Math.abs(obj.x - c.x) + Math.abs(obj.y - c.y) > 1) {
+        recordOutcome(sim, `pick ${obj.id}`, 'not next to it');
+      } else {
+        sim.world.objects = sim.world.objects.filter((o) => o !== obj);
+        c.inventory.push(obj.name);
+        recordOutcome(sim, `pick ${obj.id}`, `picked up a ${obj.name}`);
+      }
+      break;
+    }
+    case 'drop': {
+      const i = c.inventory.indexOf(action.item);
+      if (i < 0) {
+        recordOutcome(sim, `drop ${action.item}`, 'you are not carrying that');
+      } else {
+        c.inventory.splice(i, 1);
+        sim.world.objects.push({
+          id: `dropped${sim.tick}-${sim.world.objects.length}`, kind: 'item', name: action.item,
+          x: c.x, y: c.y, blocks: false, awareness: { shape: 0 },
+        });
+        recordOutcome(sim, `drop ${action.item}`, 'dropped it here');
+      }
+      break;
+    }
+    case 'door': {
+      const cabin = findObject(sim.world, 'cabin');
+      if (Math.abs(cabin.x - c.x) + Math.abs(cabin.y - c.y) > 2) {
+        recordOutcome(sim, 'door', 'too far from the cabin');
+      } else {
+        cabin.doorOpen = action.open;
+        recordOutcome(sim, 'door', action.open ? 'opened the door' : 'closed the door');
+      }
+      break;
+    }
     case 'eat': {
       const obj = findObject(sim.world, action.target);
       if (!obj || obj.kind !== 'berries') {
@@ -398,7 +449,9 @@ export function step(sim) {
     ? Math.min(1, c.needs.energy + 0.01)
     : Math.max(0, c.needs.energy - 0.001 * (isNight(sim.tick) ? NIGHT_DRAIN : 1));
   const nearCabin = Math.abs(CABIN.x - c.x) + Math.abs(CABIN.y - c.y) <= COMFORT_RANGE;
-  c.needs.comfort = Math.min(1, Math.max(0, c.needs.comfort + (nearCabin ? 0.005 : -0.001)));
+  const cabinDoor = findObject(sim.world, 'cabin');
+  const warm = nearCabin ? (cabinDoor && cabinDoor.doorOpen ? 0.002 : 0.005) : -0.001;
+  c.needs.comfort = Math.min(1, Math.max(0, c.needs.comfort + warm));
   if (c.resting > 0) c.resting--;
 
   // Berry bushes grow back one berry at a time.
@@ -432,6 +485,8 @@ export function snapshot(sim) {
     .map((o) => ({
       id: o.id, kind: o.kind, x: o.x, y: o.y,
       ...(o.food !== undefined ? { food: o.food } : {}),
+      ...(o.name !== undefined ? { name: o.name } : {}),
+      ...(o.doorOpen !== undefined ? { doorOpen: o.doorOpen } : {}),
       awareness: Object.fromEntries(Object.entries(o.awareness).map(([k, v]) => [k, Number(v.toFixed(2))])),
     }));
   return {
@@ -443,6 +498,7 @@ export function snapshot(sim) {
     perceptions: sim.perceptions.slice(-10),
     nearby: near,
     recentInbox: sim.inbox.slice(-6),
+    inventory: c.inventory.slice(),
     time: { tick: sim.tick, light: Number(lightAt(sim.tick).toFixed(2)), night: isNight(sim.tick) },
     memory: c.memory.slice(-MEMORY_IN_SNAPSHOT),
     outcomes: c.outcomes.slice(-5),
@@ -454,7 +510,7 @@ export function snapshot(sim) {
 }
 
 // Validate an action returned by the AI. Returns a safe action or null.
-const TYPES = new Set(['move', 'focus', 'rest', 'eat', 'say', 'think', 'wait']);
+const TYPES = new Set(['move', 'focus', 'rest', 'eat', 'pick', 'drop', 'door', 'say', 'think', 'wait']);
 export function validateAction(a) {
   if (!a || typeof a !== 'object' || !TYPES.has(a.type)) return null;
   if (a.type === 'move') {
@@ -467,6 +523,9 @@ export function validateAction(a) {
     return { type: 'focus', target: a.target, attr: typeof a.attr === 'string' ? a.attr : undefined, ticks: Number(a.ticks) || 10 };
   }
   if (a.type === 'rest') return { type: 'rest', ticks: Number(a.ticks) || 10 };
+  if (a.type === 'pick') return typeof a.target === 'string' ? { type: 'pick', target: a.target } : null;
+  if (a.type === 'drop') return typeof a.item === 'string' ? { type: 'drop', item: a.item } : null;
+  if (a.type === 'door') return typeof a.open === 'boolean' ? { type: 'door', open: a.open } : null;
   if (a.type === 'eat') return typeof a.target === 'string' ? { type: 'eat', target: a.target } : null;
   if (a.type === 'say') return { type: 'say', text: String(a.text ?? '') };
   if (a.type === 'think') return { type: 'think', text: String(a.text ?? '') };
