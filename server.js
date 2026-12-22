@@ -1,6 +1,7 @@
-// Tiny local server: serves the page and forwards decision requests to the Claude API.
-// The API key stays here, never in the browser.
-//   ANTHROPIC_API_KEY=sk-... node server.js
+// Tiny local server: serves the page and forwards decision requests to a local Ollama model.
+// Nothing leaves this machine.
+//   ollama serve                                  (in another terminal, once)
+//   node server.js
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
@@ -8,8 +9,8 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const PORT = Number(process.env.PORT) || 8787;
-const MODEL = process.env.CLAUDE_MODEL || 'claude-haiku-5-5';
-const KEY = process.env.ANTHROPIC_API_KEY;
+const OLLAMA = process.env.OLLAMA_URL || 'http://localhost:11434';
+const MODEL = process.env.OLLAMA_MODEL || 'hf.co/Qwen/Qwen2.5-3B-Instruct-GGUF:Q4_K_M';
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -24,10 +25,10 @@ Understanding works through attention. Focusing on something for a sustained tim
 Each turn you receive your state as JSON. Reply with ONLY a JSON object, no prose outside it:
 {
   "thought": "short inner thought, first person",
-  "actions": [ one or more actions ],
+  "actions": [ one or more action objects ],
   "message": "optional text to send to the outside voice, or omit"
 }
-Allowed actions:
+Each action is an object (never a plain string). Allowed actions:
 - {"type":"move","target":"<object id>"}  walk next to an object
 - {"type":"move","x":<int>,"y":<int>}      walk to a tile
 - {"type":"focus","target":"<object id>","attr":"<attribute>","ticks":<1-60>}  study something
@@ -37,32 +38,38 @@ Allowed actions:
 Use only object ids and attributes that appear in your state.`;
 
 async function decide(stateJson) {
-  if (!KEY) {
-    return { status: 503, body: { error: 'ANTHROPIC_API_KEY is not set on the server' } };
-  }
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': KEY,
-      'anthropic-version': '2023-06-01',
-    },
-    body: JSON.stringify({
-      model: MODEL,
-      max_tokens: 700,
-      system: SYSTEM,
-      messages: [{ role: 'user', content: `Your state now:\n${stateJson}` }],
-    }),
-  });
-  const data = await res.json();
-  if (!res.ok) return { status: 502, body: { error: data?.error?.message ?? 'upstream error' } };
-  const text = data.content?.find((b) => b.type === 'text')?.text ?? '';
-  const match = text.match(/\{[\s\S]*\}/);
-  if (!match) return { status: 502, body: { error: 'no JSON in reply' } };
+  let res;
   try {
-    return { status: 200, body: JSON.parse(match[0]) };
+    res = await fetch(`${OLLAMA}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: MODEL,
+        stream: false,
+        format: 'json',
+        options: { temperature: 0.9, num_predict: 400 },
+        messages: [
+          { role: 'system', content: SYSTEM },
+          { role: 'user', content: `Your state now:\n${stateJson}` },
+        ],
+      }),
+    });
   } catch {
-    return { status: 502, body: { error: 'reply was not valid JSON' } };
+    return { status: 503, body: { error: `Ollama is not reachable at ${OLLAMA}. Run "ollama serve".` } };
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) return { status: 502, body: { error: data?.error ?? `Ollama HTTP ${res.status}` } };
+  const text = data?.message?.content ?? '';
+  try {
+    return { status: 200, body: JSON.parse(text) };
+  } catch {
+    const match = text.match(/\{[\s\S]*\}/);
+    if (match) {
+      try {
+        return { status: 200, body: JSON.parse(match[0]) };
+      } catch { /* fall through */ }
+    }
+    return { status: 502, body: { error: 'model reply was not valid JSON' } };
   }
 }
 
@@ -92,5 +99,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`Simulation running at http://localhost:${PORT}  (model: ${MODEL}, key ${KEY ? 'set' : 'MISSING'})`);
+  console.log(`Simulation running at http://localhost:${PORT}  (local model: ${MODEL} via ${OLLAMA})`);
 });
