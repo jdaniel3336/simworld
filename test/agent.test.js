@@ -141,3 +141,30 @@ test('an AI message identical to the last one is not added to the inbox again', 
   applyDecision(sim, { message: 'Anyone there?' });
   assert.deepEqual(sim.inbox.map((m) => m.text), ['Hello?', 'Anyone there?']);
 });
+
+test('log entries include the raw reply, the busy state and the memory shown to the AI', async () => {
+  const sim = createSim(7);
+  const agent = createAgent();
+  const restore = stubFetch(async () => okResponse({ thought: 'x', actions: [], raw: '{"thought":"x"}' }));
+  try {
+    await decide(agent, sim);
+  } finally {
+    restore();
+  }
+  const [entry] = sim.log;
+  assert.equal(entry.raw, '{"thought":"x"}');
+  assert.deepEqual(entry.busy, { moving: false, focus: null, resting: false });
+  assert.deepEqual(entry.memory, []);
+});
+
+test('offline decisions log a null raw reply', async () => {
+  const sim = createSim(7);
+  const agent = createAgent();
+  const restore = stubFetch(async () => { throw new TypeError('down'); });
+  try {
+    await decide(agent, sim);
+  } finally {
+    restore();
+  }
+  assert.equal(sim.log[0].raw, null);
+});

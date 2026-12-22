@@ -74,12 +74,12 @@ async function decide(stateJson) {
   if (!res.ok) return { status: 502, body: { error: data?.error ?? `Ollama HTTP ${res.status}` } };
   const text = data?.message?.content ?? '';
   try {
-    return { status: 200, body: JSON.parse(text) };
+    return { status: 200, body: { ...JSON.parse(text), raw: text } };
   } catch {
     const match = text.match(/\{[\s\S]*\}/);
     if (match) {
       try {
-        return { status: 200, body: JSON.parse(match[0]) };
+        return { status: 200, body: { ...JSON.parse(match[0]), raw: text } };
       } catch { /* fall through */ }
     }
     return { status: 502, body: { error: 'model reply was not valid JSON' } };

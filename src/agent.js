@@ -26,6 +26,7 @@ export async function decide(agent, sim) {
   let accepted = [];
   let offline = false;
   let message = null;
+  let raw = null;
   try {
     const res = await fetch('/decide', {
       method: 'POST',
@@ -36,6 +37,7 @@ export async function decide(agent, sim) {
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     accepted = applyDecision(sim, data);
     message = data.message ? String(data.message).slice(0, 500) : null;
+    raw = typeof data.raw === 'string' ? data.raw : null;
     agent.error = null;
     agent.mode = 'ai';
   } catch (err) {
@@ -53,6 +55,9 @@ export async function decide(agent, sim) {
       thought: sim.character.thought,
       actions: accepted,
       message,
+      raw,
+      busy: state.busy,
+      memory: state.memory,
       offline,
       error: offline ? agent.error : null,
     });
