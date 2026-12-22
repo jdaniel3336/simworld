@@ -1,0 +1,40 @@
+// Save and load the simulation. Pure functions: no storage access here, so they can be tested in Node.
+// The page decides where the JSON lives (localStorage) and when to write it.
+import { createSim } from './sim.js';
+
+// Bump this whenever the shape of a saved sim changes. Saves with another version are ignored.
+export const SAVE_VERSION = 1;
+
+// Wrap a sim for storage. JSON.stringify turns -Infinity into null, so fromSaveObject restores it.
+export function toSaveObject(sim) {
+  return { version: SAVE_VERSION, savedAt: Date.now(), sim };
+}
+
+// Rebuild a sim from a parsed save. Returns null when the save is missing, from another
+// version, or does not have the parts a sim needs, so the caller can start fresh.
+export function fromSaveObject(save) {
+  if (!save || typeof save !== 'object' || save.version !== SAVE_VERSION) return null;
+  const s = save.sim;
+  if (!s || typeof s !== 'object') return null;
+  if (!Number.isFinite(s.tick)) return null;
+  if (!s.world || !Array.isArray(s.world.tiles) || !Array.isArray(s.world.objects)) return null;
+  const c = s.character;
+  if (!c || !Number.isInteger(c.x) || !Number.isInteger(c.y) || !c.needs || !Array.isArray(c.path)) return null;
+  for (const key of ['actionQueue', 'perceptionQueue', 'perceptions', 'inbox', 'log']) {
+    if (!Array.isArray(s[key])) return null;
+  }
+  return {
+    ...s,
+    lastDecisionTick: s.lastDecisionTick == null ? -Infinity : s.lastDecisionTick,
+  };
+}
+
+// Load a sim from a JSON string, or start a fresh one when there is nothing usable.
+export function loadOrCreate(json, seed = 7) {
+  if (typeof json !== 'string') return createSim(seed);
+  try {
+    return fromSaveObject(JSON.parse(json)) ?? createSim(seed);
+  } catch {
+    return createSim(seed);
+  }
+}

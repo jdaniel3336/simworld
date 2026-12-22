@@ -44,13 +44,26 @@
 </div>
 
 <script type="module">
-  import { createSim, step, sendUserMessage } from './src/sim.js';
+  import { step, sendUserMessage } from './src/sim.js';
   import { render } from './src/render.js';
   import { createAgent, shouldDecide, decide } from './src/agent.js';
+  import { loadOrCreate, toSaveObject } from './src/persist.js';
 
+  const SAVE_KEY = 'simworld.save';
+  const SAVE_EVERY_MS = 5000;
   const canvas = document.getElementById('view');
   const ctx = canvas.getContext('2d');
-  const sim = createSim(7);
+  // Resume from the last save if there is a usable one; otherwise start a new world.
+  let savedJson = null;
+  try { savedJson = localStorage.getItem(SAVE_KEY); } catch { /* storage unavailable: run without saving */ }
+  const sim = loadOrCreate(savedJson, 7);
+  function saveNow() {
+    try {
+      localStorage.setItem(SAVE_KEY, JSON.stringify(toSaveObject(sim)));
+    } catch { /* quota or storage disabled: keep running */ }
+  }
+  setInterval(saveNow, SAVE_EVERY_MS);
+  window.addEventListener('pagehide', saveNow);
   const agent = createAgent();
 
   let running = true;
