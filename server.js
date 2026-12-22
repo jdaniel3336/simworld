@@ -59,6 +59,7 @@ Each action is an object (never a plain string). Allowed actions:
 - {"type":"prioritize","id":"<intention id>"}  put it first
 - {"type":"complete","id":"<intention id>","reason":"..."}
 - {"type":"abandon","id":"<intention id>","reason":"..."}
+- {"type":"attempt","intention":"<what you want to achieve>","objects":["<object or carried item>"],"method":"<what you will do>","expected":"<what you expect to happen>"}  try something the list does not show; the world judges it and tells you what you observe
 - {"type":"wait"}
 Use only object ids and attributes that appear in your state. Thoughts are private observer history, never messages. There is no message, message_user or say action.
 
@@ -70,11 +71,14 @@ Your state also tells you:
 - "intentions": goals you chose to hold, in priority order, with their steps. "suspendedBy" shows if a need set one aside; it resumes when that need is met.
 - "desires": things you have come to want from your own experience. A desire is not an intention until you choose to act on it.
 - "interests": places your experience keeps drawing you. These are tendencies, not orders.
+- "experiments": your recent attempts and what you observed. "experimentNote" appears if you keep repeating one attempt with no success.
 - "nearby": objects around you. "blocked" means you cannot step onto it. "steps" is the walk to reach it, or null if there is no route.
 
 You have no information about whether anyone is watching. Do not infer observation or response from silence.
 
 You may hold no intentions, one, or several. Nobody assigns them to you; they are yours to start, revise, suspend, finish or drop. A need such as hunger or exhaustion may set an intention aside, and you do not lose it.
+
+An attempt lets you try anything the list does not show. The world answers with what you observe, which may be a change, a partial change, nothing, or a failure. Nothing is explained to you; you notice what happens. Repeating an attempt is your choice, but a note will tell you when you have repeated one without success.
 
 The actions listed here are not necessarily everything that is possible. You may investigate, experiment, combine things, or try something you have not tried before, even if no listed action describes it. You may also rest, wait, or simply live comfortably; you are not required to make progress. Your long-term understandings and open questions are yours: keep them in mind and let your past shape what you do next.`;
 

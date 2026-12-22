@@ -8,6 +8,7 @@ export const CABIN = { x: 20, y: 17 };
 // Tuning
 export const BERRY_MAX = 3;           // berries on a bush when full
 export const BERRY_REGROW = 120;      // ticks for one berry to grow back
+import { classify, attemptKey, recordExperiment, repeatNote, noteLimitation, materialOf, EXPERIMENTS_IN_SNAPSHOT } from './experiments.js';
 import { addDesire, intend, plan, markStep, change, prioritize, interruptForNeed, resumeAfterNeed,
   noteInterest, intentionsView, desiresView, interestsView, INTENTION_TYPES, HUNGER_INTERRUPT, HUNGER_RESUME, ENERGY_RESUME } from './intentions.js';
 
@@ -377,6 +378,7 @@ export function createCharacter() {
     interests: {},      // SIM-205: kind -> how often experience drew it there
     nextDesireId: 1,
     nextIntentionId: 1,
+    experiments: [],    // SIM-304: attempts and their observed results
   };
 }
 
@@ -386,6 +388,7 @@ export function createSim(seed = 7, config = {}) {
     communication: createCommunication(config),
     world: createWorld(seed),
     character: createCharacter(),
+    limitations: {},       // SIM-305: developer record of unsupported attempts, by key
     decisions: [],         // recent AI decisions: { tick, thought, actions, key }
     actionQueue: [],       // { startAt, action }
     perceptionQueue: [],   // { deliverAt, text }
@@ -574,6 +577,42 @@ function startMove(sim, action) {
 }
 
 // Apply one queued action at its start time.
+// SIM-301: objects named in an attempt, from nearby objects or from what the character carries.
+// Names that do not resolve are left out; nothing is guessed.
+function resolveAttemptObjects(sim, names) {
+  const c = sim.character;
+  const out = [];
+  for (const name of names.slice(0, 3)) {
+    const near = sim.world.objects.find((o) => o.id === name && o.kind !== 'wall' && o.kind !== 'door'
+      && Math.abs(o.x - c.x) + Math.abs(o.y - c.y) <= 1);
+    if (near) {
+      const label = near.name ?? near.kind;
+      const material = materialOf(label, near.kind);
+      out.push({ id: near.id, label, material, hard: material === 'stone' });
+    } else if (c.inventory.includes(name)) {
+      const material = materialOf(name, '');
+      out.push({ id: `carried:${name}`, label: name, material, hard: material === 'stone' });
+    }
+  }
+  return out;
+}
+
+// SIM-301 to SIM-303: evaluate an attempt against the world's general rules and record the result.
+function applyAttempt(sim, a) {
+  const objs = resolveAttemptObjects(sim, a.objects);
+  const r = classify(a, objs);
+  // SIM-302: an effect changes the object itself, so later attempts and saves see it.
+  if (r.effect) {
+    const target = findObject(sim.world, r.effect.id);
+    if (target) target.condition = r.effect.condition;
+  }
+  const entry = { tick: sim.tick, intention: a.intention, objects: a.objects, method: a.method,
+    expected: a.expected, status: r.status, observation: r.observation, key: attemptKey(a) };
+  recordExperiment(sim.character, entry);
+  if (r.status === 'unsupported') noteLimitation(sim, entry);
+  recordOutcome(sim, 'attempt', `${r.status}: ${r.observation}`);
+}
+
 // The character's own goals. Each result is recorded in its outcomes, so it can see what happened.
 function applyIntentionAction(sim, a) {
   const c = sim.character;
@@ -709,6 +748,9 @@ export function applyAction(sim, action) {
       }
       break;
     }
+    case 'attempt':
+      applyAttempt(sim, action);
+      break;
     case 'think':
       setThought(sim, action.text);
       break;
@@ -956,6 +998,8 @@ export function snapshot(sim) {
       describe: isNight(sim.tick) ? 'dark, it is night' : lightAt(sim.tick) > 0.75 ? 'bright day' : 'dusk or dawn light',
     },
     intentions: intentionsView(c),
+    experiments: (c.experiments ?? []).slice(-EXPERIMENTS_IN_SNAPSHOT).map((e) => ({ tick: e.tick, method: e.method, objects: e.objects, status: e.status, observation: e.observation })),
+    experimentNote: repeatNote(c),
     desires: desiresView(c),
     interests: interestsView(c),
     memory: c.memory.slice(-MEMORY_IN_SNAPSHOT),
@@ -970,7 +1014,7 @@ export function snapshot(sim) {
 }
 
 // Validate an action returned by the AI. Returns a safe action or null.
-const TYPES = new Set(['move', 'focus', 'rest', 'eat', 'pick', 'drop', 'door', 'think', 'wait', 'intend_communication', 'abandon_communication', 'pray', 'interrupt_prayer', 'communication_belief', ...INTENTION_TYPES]);
+const TYPES = new Set(['move', 'focus', 'rest', 'eat', 'pick', 'drop', 'door', 'think', 'wait', 'intend_communication', 'abandon_communication', 'pray', 'interrupt_prayer', 'communication_belief', 'attempt', ...INTENTION_TYPES]);
 export function validateAction(a) {
   if (!a || typeof a !== 'object' || !TYPES.has(a.type)) return null;
   if (a.type === 'move') {
@@ -1004,6 +1048,12 @@ export function validateAction(a) {
     return typeof a.id === 'string' ? { type: a.type, id: a.id, reason: cleanStr(a.reason) } : null;
   }
   if (a.type === 'prioritize') return typeof a.id === 'string' ? { type: 'prioritize', id: a.id } : null;
+  if (a.type === 'attempt') {
+    const method = cleanStr(a.method);
+    if (!method) return null;
+    return { type: 'attempt', intention: cleanStr(a.intention), objects: Array.isArray(a.objects) ? a.objects.map(cleanStr).filter(Boolean).slice(0, 3) : [],
+      method, expected: cleanStr(a.expected) };
+  }
   if (a.type === 'think') return { type: 'think', text: String(a.text ?? '') };
   return { type: 'wait' };
 }
