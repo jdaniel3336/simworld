@@ -52,6 +52,22 @@ export function fromSaveObject(save) {
   };
 }
 
+// Read a stored save and say what it is, so the page can tell the observer rather than guess.
+//   'none'    nothing stored
+//   'loaded'  usable; sim is set
+//   'newer'   written by a later version of simworld; left untouched, never overwritten
+//   'invalid' unreadable or incomplete
+export function readSave(json) {
+  if (typeof json !== 'string') return { status: 'none' };
+  let save;
+  try { save = JSON.parse(json); } catch { return { status: 'invalid' }; }
+  if (save && typeof save === 'object' && Number.isInteger(save.version) && save.version > SAVE_VERSION) {
+    return { status: 'newer', version: save.version };
+  }
+  const sim = fromSaveObject(save);
+  return sim ? { status: 'loaded', sim } : { status: 'invalid' };
+}
+
 // Load a sim from a JSON string, or start a fresh one when there is nothing usable.
 export function loadOrCreate(json, seed = 7) {
   if (typeof json !== 'string') return createSim(seed);
