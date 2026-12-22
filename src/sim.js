@@ -57,9 +57,24 @@ export function createWorld(seed = 7) {
     tiles.push(row);
   }
   const objects = [];
+  // A 3x3 hut: walls on the ring of tiles around the centre, with the door in the middle of the south side.
+  // The centre tile is the interior. The character starts outside, just south of the door.
   objects.push({
-    id: 'cabin', kind: 'cabin', x: CABIN.x, y: CABIN.y, blocks: true, doorOpen: false,
+    id: 'cabin', kind: 'cabin', x: CABIN.x, y: CABIN.y, blocks: false, doorOpen: false,
     awareness: { walls: 0, roof: 0, door: 0 },
+  });
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (dx === 0 && dy === 0) continue;          // interior
+      if (dx === 0 && dy === 1) continue;          // doorway, made below
+      objects.push({
+        id: `wall-${dx + 1}-${dy + 1}`, kind: 'wall', x: CABIN.x + dx, y: CABIN.y + dy,
+        blocks: true, awareness: {},
+      });
+    }
+  }
+  objects.push({
+    id: 'door', kind: 'door', x: CABIN.x, y: CABIN.y + 1, blocks: true, open: false, awareness: {},
   });
   // Scatter trees across the forest, keeping the hilltop clear.
   for (let i = 0; i < 260; i++) {
@@ -174,9 +189,10 @@ export function updateAwareness(obj, attr, focused) {
 
 export function createCharacter() {
   return {
-    x: CABIN.x, y: CABIN.y + 1,
+    x: CABIN.x, y: CABIN.y + 2,
     needs: { energy: 0.8, hunger: 0.3, comfort: 0.6 },
     inventory: [],      // names of items carried
+    failures: {},       // target key -> { count, cause, until }: recent failed moves
     path: [],
     focus: null,        // { objectId, attr, ticksLeft }
     resting: 0,
@@ -260,22 +276,43 @@ export function findObject(world, id) {
 
 // Resolve a target object id to a tile the character can stand next to.
 // Returns a short result the AI can read: 'on the way', or why the move did not start.
+export const FAILURE_LIMIT = 2;     // failed moves to the same target before it is avoided
+export const FAILURE_MEMORY = 60;   // ticks a target stays avoided
+
+function noteFailure(sim, key, cause) {
+  const f = sim.character.failures[key] ?? { count: 0, cause, until: 0 };
+  f.count++;
+  f.cause = cause;
+  if (f.count >= FAILURE_LIMIT) f.until = sim.tick + FAILURE_MEMORY;
+  sim.character.failures[key] = f;
+  return cause;
+}
+
+// Returns a short result the AI can read: 'on the way', or why the move did not start.
 function startMove(sim, action) {
   const c = sim.character;
-  let target;
+  let target, key, blocked = false;
   if (action.target) {
     const obj = findObject(sim.world, action.target);
     if (!obj) return 'target not found';
     if (Math.abs(obj.x - c.x) + Math.abs(obj.y - c.y) <= 1) return 'already next to it';
+    key = obj.id;
     target = { x: obj.x, y: obj.y, allowBlocked: true };
   } else if (Number.isFinite(action.x) && Number.isFinite(action.y)) {
     if (c.x === action.x && c.y === action.y) return 'already there';
+    key = `${action.x},${action.y}`;
+    blocked = isBlocked(sim.world, action.x, action.y);
     target = { x: action.x, y: action.y };
   } else {
     return 'invalid target';
   }
+  const f = c.failures[key];
+  if (f && f.until > sim.tick) {
+    return `avoided: ${f.cause} ${f.count} times already; try something else`;
+  }
+  if (blocked) return noteFailure(sim, key, 'that tile is blocked');
   const path = findPath(sim.world, c, target);
-  if (!path) return 'no route';
+  if (!path) return noteFailure(sim, key, 'no route');
   c.path = path;
   return 'on the way';
 }
@@ -297,6 +334,10 @@ export function applyAction(sim, action) {
     case 'focus': {
       const obj = findObject(sim.world, action.target);
       if (!obj) break;
+      if (Object.keys(obj.awareness).length === 0) {
+        recordOutcome(sim, `focus ${obj.id}`, 'there is nothing to study about that');
+        break;
+      }
       const attr = action.attr && obj.awareness[action.attr] !== undefined
         ? action.attr : Object.keys(obj.awareness)[0];
       c.focus = { objectId: obj.id, attr, ticksLeft: Math.max(1, Math.min(60, action.ticks ?? 10)) };
@@ -343,9 +384,14 @@ export function applyAction(sim, action) {
     }
     case 'door': {
       const cabin = findObject(sim.world, 'cabin');
+      const door = findObject(sim.world, 'door');
       if (Math.abs(cabin.x - c.x) + Math.abs(cabin.y - c.y) > 2) {
         recordOutcome(sim, 'door', 'too far from the cabin');
+      } else if (!action.open && c.x === door.x && c.y === door.y) {
+        recordOutcome(sim, 'door', 'you are standing in the doorway');
       } else {
+        door.open = action.open;
+        door.blocks = !action.open;
         cabin.doorOpen = action.open;
         recordOutcome(sim, 'door', action.open ? 'opened the door' : 'closed the door');
       }
@@ -427,7 +473,7 @@ export function step(sim) {
       const done = c.focus;
       const obj = findObject(sim.world, done.objectId);
       c.focus = null;
-      const level = obj ? obj.awareness[done.attr].toFixed(2) : '?';
+      const level = obj && obj.awareness[done.attr] !== undefined ? obj.awareness[done.attr].toFixed(2) : '?';
       recordOutcome(sim, `focus ${done.objectId}`, `finished; ${done.attr} awareness is ${level}`);
       if (!done.progressed) {
         queuePerception(sim, `Nothing new came of studying the ${done.attr} of the ${obj ? obj.kind : 'thing'}.`);
@@ -477,19 +523,96 @@ export function sendUserMessage(sim, text) {
   queuePerception(sim, `A voice from beyond says: "${clean}"`);
 }
 
+// Needs as words, so the AI can respond to how the body feels as well as the numbers.
+export function describeNeeds(needs) {
+  const hunger = needs.hunger < 0.3 ? 'not hungry'
+    : needs.hunger < 0.6 ? 'a little hungry'
+    : needs.hunger < 0.85 ? 'hungry' : 'very hungry, weak';
+  const energy = needs.energy > 0.6 ? 'rested'
+    : needs.energy > 0.35 ? 'a little tired'
+    : needs.energy > EXHAUSTED ? 'tired' : 'exhausted';
+  const comfort = needs.comfort > 0.7 ? 'warm and at ease'
+    : needs.comfort > 0.4 ? 'fairly comfortable'
+    : needs.comfort > 0.2 ? 'uneasy' : 'cold and unsettled';
+  return { hunger, energy, comfort };
+}
+
+// Steps to reach a tile next to the object (0 when already next to it), or null if there is no route.
+function stepsTo(sim, obj) {
+  const path = findPath(sim.world, sim.character, { x: obj.x, y: obj.y, allowBlocked: true });
+  return path ? path.length : null;
+}
+
+// What the body is doing right now, in words.
+export function describeDoing(sim) {
+  const c = sim.character;
+  let text;
+  if (c.focus) {
+    const obj = findObject(sim.world, c.focus.objectId);
+    text = `studying the ${c.focus.attr} of the ${obj ? obj.kind : 'thing'}`;
+  } else if (c.path.length > 0) {
+    text = `walking, ${c.path.length} steps to go`;
+  } else if (c.resting > 0) {
+    text = `resting, ${c.resting} ticks left`;
+  } else {
+    text = 'standing still';
+  }
+  if (sim.actionQueue.length > 0) text += `; ${sim.actionQueue.length} action(s) about to start`;
+  return text;
+}
+
+// Concrete things the character can do from where it stands. Ids are real, so the AI can copy them.
+export function buildOptions(sim) {
+  const c = sim.character;
+  const out = [];
+  const dist = (o) => Math.abs(o.x - c.x) + Math.abs(o.y - c.y);
+  for (const o of sim.world.objects) {
+    if (o.kind === 'wall' || o.kind === 'door') continue;
+    if (Math.hypot(o.x - c.x, o.y - c.y) > 8) continue;
+    const failed = c.failures[o.id];
+    const avoided = failed && failed.until > sim.tick;
+    if (dist(o) <= 1) {
+      if (o.kind === 'berries' && o.food > 0) out.push(`eat ${o.id} (berries, ${o.food} left): {"type":"eat","target":"${o.id}"}`);
+      if (o.kind === 'item') out.push(`pick up ${o.id} (${o.name}): {"type":"pick","target":"${o.id}"}`);
+      const attrs = Object.keys(o.awareness);
+      if (attrs.length) out.push(`study ${o.id} (${attrs.join(', ')}): {"type":"focus","target":"${o.id}","attr":"${attrs[0]}","ticks":20}`);
+    } else if (!avoided && o.kind === 'berries' && o.food > 0) {
+      const steps = stepsTo(sim, o);
+      if (steps !== null) out.push(`walk to ${o.id} (berries, ${steps} steps): {"type":"move","target":"${o.id}"}`);
+    }
+  }
+  const cabin = findObject(sim.world, 'cabin');
+  if (Math.abs(cabin.x - c.x) + Math.abs(cabin.y - c.y) <= 2) {
+    const open = findObject(sim.world, 'door').open;
+    out.push(open ? 'close the door: {"type":"door","open":false}' : 'open the door: {"type":"door","open":true}');
+  }
+  for (const name of new Set(c.inventory)) out.push(`drop the ${name}: {"type":"drop","item":"${name}"}`);
+  out.push('rest: {"type":"rest","ticks":10}');
+  out.push('wait: {"type":"wait"}');
+  return out.slice(0, 12);
+}
+
 // Build the state snapshot that the AI decides from.
 export function snapshot(sim) {
   const c = sim.character;
   const near = sim.world.objects
-    .filter((o) => Math.hypot(o.x - c.x, o.y - c.y) <= 8)
+    .filter((o) => o.kind !== 'wall' && Math.hypot(o.x - c.x, o.y - c.y) <= 8)
     .map((o) => ({
       id: o.id, kind: o.kind, x: o.x, y: o.y,
+      blocked: isBlocked(sim.world, o.x, o.y),
+      steps: stepsTo(sim, o),
       ...(o.food !== undefined ? { food: o.food } : {}),
       ...(o.name !== undefined ? { name: o.name } : {}),
       ...(o.doorOpen !== undefined ? { doorOpen: o.doorOpen } : {}),
       awareness: Object.fromEntries(Object.entries(o.awareness).map(([k, v]) => [k, Number(v.toFixed(2))])),
     }));
   return {
+    doing: describeDoing(sim),
+    feel: describeNeeds(c.needs),
+    options: buildOptions(sim),
+    failures: Object.entries(c.failures)
+      .filter(([, f]) => f.until > sim.tick)
+      .map(([target, f]) => ({ target, cause: f.cause, times: f.count, ticksLeft: f.until - sim.tick })),
     tick: sim.tick,
     position: { x: c.x, y: c.y, elevation: sim.world.tiles[c.y][c.x].elevation },
     needs: c.needs,
@@ -499,7 +622,12 @@ export function snapshot(sim) {
     nearby: near,
     recentInbox: sim.inbox.slice(-6),
     inventory: c.inventory.slice(),
-    time: { tick: sim.tick, light: Number(lightAt(sim.tick).toFixed(2)), night: isNight(sim.tick) },
+    time: {
+      tick: sim.tick,
+      light: Number(lightAt(sim.tick).toFixed(2)),
+      night: isNight(sim.tick),
+      describe: isNight(sim.tick) ? 'dark, it is night' : lightAt(sim.tick) > 0.75 ? 'bright day' : 'dusk or dawn light',
+    },
     memory: c.memory.slice(-MEMORY_IN_SNAPSHOT),
     outcomes: c.outcomes.slice(-5),
     previousDecisions: sim.decisions.slice(-3).map((d) => ({ tick: d.tick, thought: d.thought, actions: d.actions })),

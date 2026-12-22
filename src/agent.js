@@ -37,6 +37,7 @@ export async function decide(agent, sim) {
   let accepted = [];
   let offline = false;
   let message = null;
+  let messageRejected = null;
   let raw = null;
   try {
     const res = await fetch('/decide', {
@@ -48,6 +49,7 @@ export async function decide(agent, sim) {
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     accepted = applyDecision(sim, data);
     message = data.message ? String(data.message).slice(0, 500) : null;
+    messageRejected = message ? messageRejectReason(message.trim(), accepted) : null;
     raw = typeof data.raw === 'string' ? data.raw : null;
     agent.error = null;
     agent.mode = 'ai';
@@ -66,6 +68,7 @@ export async function decide(agent, sim) {
       thought: sim.character.thought,
       actions: accepted,
       message,
+      messageRejected,
       raw,
       busy: state.busy,
       memory: state.memory,
@@ -81,6 +84,31 @@ export async function decide(agent, sim) {
   }
 }
 
+// Words in a message that claim the character did or is doing something, and the action types that would
+// make the claim true. A message that claims an action the decision did not include is not sent.
+const CLAIMS = [
+  [/\b(eat|eating|ate|berry|berries)\b/i, ['eat'], 'eating'],
+  [/\b(walk|walking|walked|head|heading|headed|going|went|move|moving|moved|approach|approaching)\b/i, ['move'], 'moving'],
+  [/\b(check|checking|checked|study|studying|studied|examine|examining|look|looking|looked|watch|watching)\b/i, ['focus', 'move'], 'looking or studying'],
+  [/\b(open|opening|opened|close|closing|closed)\s+the\s+door\b/i, ['door'], 'opening or closing the door'],
+  [/\b(pick|picking|picked)\s+(up\s+)?/i, ['pick'], 'picking something up'],
+  [/\b(drop|dropping|dropped|put down)\b/i, ['drop'], 'putting something down'],
+  [/\b(rest|resting|rested|sleep|sleeping|slept)\b/i, ['rest'], 'resting'],
+];
+
+// Why a message cannot be sent with these actions, or null if it can.
+export function messageRejectReason(text, accepted) {
+  if (!text) return null;
+  const types = new Set(accepted.map((a) => a.type));
+  for (const [re, ok, what] of CLAIMS) {
+    const m = text.match(re);
+    if (m && !ok.some((t) => types.has(t))) {
+      return `the message says "${m[0]}" (${what}), but the decision did not include that action`;
+    }
+  }
+  return null;
+}
+
 // Apply a decision from the AI or the offline policy. Returns the actions that passed validation.
 export function applyDecision(sim, data) {
   if (data.thought) sim.character.thought = String(data.thought).slice(0, 300);
@@ -93,10 +121,11 @@ export function applyDecision(sim, data) {
       accepted.push(a);
     }
   }
-  // The AI's message reaches the outside voice straight away, unless it is empty or repeats the last one.
+  // The AI's message reaches the outside voice straight away, unless it is empty, repeats the last one,
+  // or claims an action that this decision did not include.
   const text = data.message ? String(data.message).slice(0, 500).trim() : '';
   const lastAi = [...sim.inbox].reverse().find((m) => m.from === 'ai');
-  if (text && (!lastAi || lastAi.text !== text)) {
+  if (text && !messageRejectReason(text, accepted) && (!lastAi || lastAi.text !== text)) {
     sim.inbox.push({ from: 'ai', text, tick: sim.tick });
   }
   return accepted;
