@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createSim, step, enqueueAction, queuePerception, updateAwareness, findPath,
   validateAction, snapshot, sendUserMessage, findObject, ACTION_START_DELAY,
-  PERCEPTION_DELAY, AWARE_RATE, CABIN,
+  PERCEPTION_DELAY, AWARE_RATE, CABIN, remember, MEMORY_LIMIT, MEMORY_IN_SNAPSHOT,
 } from '../src/sim.js';
 
 test('awareness grows faster the longer focus lasts (compounding)', () => {
@@ -104,6 +104,36 @@ test('validateAction rejects malformed actions and keeps valid ones', () => {
   assert.deepEqual(validateAction({ type: 'move', target: 'tree3' }), { type: 'move', target: 'tree3' });
   assert.deepEqual(validateAction({ type: 'rest', ticks: 4 }), { type: 'rest', ticks: 4 });
   assert.equal(validateAction({ type: 'focus' }), null);
+});
+
+test('reaching understanding writes a memory entry with tick, object, kind and attribute', () => {
+  const sim = createSim(7);
+  // Stand next to a tree and focus on one attribute until it is understood.
+  const tree = sim.world.objects.find((o) => o.kind === 'tree');
+  sim.character.x = tree.x; sim.character.y = tree.y - 1;
+  sim.character.path = [];
+  sim.character.focus = { objectId: tree.id, attr: 'bark', ticksLeft: 999 };
+  for (let i = 0; i < 300 && tree.awareness.bark < 0.5; i++) step(sim);
+  assert.ok(tree.awareness.bark >= 0.5, 'awareness reached 0.5');
+  assert.equal(sim.character.memory.length, 1);
+  const [m] = sim.character.memory;
+  assert.deepEqual(
+    { object: m.object, kind: m.kind, attr: m.attr },
+    { object: tree.id, kind: 'tree', attr: 'bark' },
+  );
+  assert.ok(m.tick > 0 && m.tick <= sim.tick);
+});
+
+test('memory is capped, and the snapshot shows only the most recent entries', () => {
+  const sim = createSim(7);
+  for (let i = 0; i < MEMORY_LIMIT + 15; i++) {
+    remember(sim, { tick: i, object: 'tree1', kind: 'tree', attr: 'bark' });
+  }
+  assert.equal(sim.character.memory.length, MEMORY_LIMIT);
+  assert.equal(sim.character.memory[0].tick, 15, 'oldest entries were dropped');
+  const snap = snapshot(sim);
+  assert.equal(snap.memory.length, MEMORY_IN_SNAPSHOT);
+  assert.equal(snap.memory.at(-1).tick, MEMORY_LIMIT + 14);
 });
 
 test('snapshot exposes nearby objects and their awareness for the AI', () => {
