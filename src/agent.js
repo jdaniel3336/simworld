@@ -1,5 +1,5 @@
 // Browser side of the AI: asks the server for a decision, validates it, and queues it.
-import { snapshot, validateAction, enqueueAction, logEntry, recordDecision, setThought } from './sim.js';
+import { snapshot, validateAction, enqueueAction, logEntry, recordDecision, setThought, reflectionInput, beginReflection, applyReflection } from './sim.js';
 
 export const IDLE_CHECK_EVERY = 40; // ticks: ask at least this often, even when nothing has changed
 export const NEED_CHANGE = 0.1;     // a need moving this much counts as a change
@@ -82,6 +82,24 @@ export async function decide(agent, sim, request = fetch) {
     agent.lastNeeds = { ...sim.character.needs };
     sim.perceptions = sim.perceptions.slice(seen);
     agent.pending = false;
+  }
+}
+
+// Reflect over recent experiences. The attempt is recorded first, so a failed request waits out the cooldown.
+// Returns true when a reflection was applied.
+export async function reflect(sim, request = fetch) {
+  const startedAt = beginReflection(sim);
+  try {
+    const res = await request('/reflect', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(reflectionInput(sim)),
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return applyReflection(sim, data, startedAt);
+  } catch {
+    return false;
   }
 }
 

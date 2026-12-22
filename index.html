@@ -50,13 +50,15 @@
   </form>
   <div id="replyNotice" role="status" class="meta"></div>
   <details><summary>Observer · internal thoughts</summary><div id="thoughts"></div></details>
+  <details id="inspectorBox"><summary>Developer · cognitive state</summary><pre id="inspector" class="meta"></pre></details>
 </div>
 
 <script type="module">
-  import { step } from './src/sim.js';
+  import { step, reflectionDue } from './src/sim.js';
+  import { inspect } from './src/inspect.js';
   import { createInboxView, sendCreatorReply, simulatedTime } from './src/inbox.js';
   import { render } from './src/render.js';
-  import { createAgent, shouldDecide, decide } from './src/agent.js';
+  import { createAgent, shouldDecide, decide, reflect } from './src/agent.js';
   import { loadOrCreate, toSaveObject } from './src/persist.js';
 
   const SAVE_KEY = 'simworld.save';
@@ -148,16 +150,22 @@
     $('say').value = '';
   };
 
+  let inspectedAt = -1;
   function frame(now) {
     const interval = realtime ? REAL_MS : SIM_MS;
     if (running && now - lastTick >= interval) {
       lastTick = now;
       step(sim);
       if (shouldDecide(agent, sim)) decide(agent, sim).then(renderInbox);
+      if (reflectionDue(sim)) reflect(sim);
     }
     render(sim, ctx, canvas, { thought: sim.character.thought });
     renderInbox();
     updateStatus();
+    if ($('inspectorBox').open && sim.tick !== inspectedAt) {
+      inspectedAt = sim.tick;
+      $('inspector').textContent = JSON.stringify(inspect(sim), null, 2);
+    }
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);

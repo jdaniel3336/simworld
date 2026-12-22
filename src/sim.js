@@ -246,7 +246,7 @@ function updateCommunication(sim) {
   const id = `prayer-${comm.nextId++}`;
   sim.inbox.push({ id, kind: 'prayer', from: 'ai', text: p.text, tick: sim.tick,
     startedAt: p.startedAt, duration: sim.tick - p.startedAt });
-  remember(sim, { kind: 'prayer', source: 'experienced', prayerId: id, tick: sim.tick, text: p.text });
+  remember(sim, { kind: 'prayer', source: 'experienced', prayerId: id, tick: sim.tick, text: p.text, significance: 3 });
   communicationEvent(sim, 'completed', { prayerId: id, text: p.text, duration: sim.tick - p.startedAt,
     intention: p.intention, experiences: p.experiences, outcomes: p.outcomes });
   comm.lastCompletedAt = sim.tick;
@@ -362,8 +362,12 @@ export function createCharacter() {
     resting: 0,
     thought: 'Where am I? The air smells of pine and the cabin door is open.',
     thoughtHistory: [],
-    memory: [],
-    outcomes: [],       // recent results of actions: { tick, action, result }
+    memory: [],         // episodic: significant experiences, capped (MEMORY_LIMIT)
+    outcomes: [],       // short-term: recent results of actions: { tick, action, result }
+    longTerm: [],       // long-term: understandings and reflection conclusions, kept for a long time
+    questions: [],      // things the character wonders about: { tick, text, open }
+    reflections: [],    // recent reflections, for the developer inspector: { tick, conclusion, question, intention }
+    reflection: { upTo: -1, attemptAt: -1e9 }, // last reflection covered episodes up to upTo; last attempt at attemptAt
   };
 }
 
@@ -391,14 +395,87 @@ export function queuePerception(sim, text) {
   sim.perceptionQueue.push({ deliverAt: sim.tick + PERCEPTION_DELAY, text });
 }
 
-// Memory: things the character has come to understand. Old entries are dropped past the cap.
-export const MEMORY_LIMIT = 50;     // entries kept on the character
-export const MEMORY_IN_SNAPSHOT = 10; // most recent entries shown to the AI
+// Episodic memory: significant experiences. Old entries are dropped past the cap.
+export const MEMORY_LIMIT = 50;       // episodes kept on the character
+export const MEMORY_IN_SNAPSHOT = 10; // most recent episodes shown to the AI
+// Only experiences at or above this significance are kept. Routine events are never written.
+// Significance: 3 = discoveries, prayers and replies; 2 = understandings and changes of plan.
+export const SIGNIFICANCE_MIN = 2;
 
+const keepLast = (list, n) => { if (list.length > n) list.splice(0, list.length - n); };
+
+// Returns true when the experience was kept.
 export function remember(sim, entry) {
+  if ((entry.significance ?? 0) < SIGNIFICANCE_MIN) return false;
   const memory = sim.character.memory;
   memory.push(entry);
-  if (memory.length > MEMORY_LIMIT) memory.splice(0, memory.length - MEMORY_LIMIT);
+  keepLast(memory, MEMORY_LIMIT);
+  return true;
+}
+
+// Long-term memory: understandings and reflection conclusions. Kept far longer than episodes.
+export const LONG_TERM_LIMIT = 200;
+export const LONG_TERM_IN_SNAPSHOT = 10;
+
+function addLongTerm(sim, entry) {
+  sim.character.longTerm.push(entry);
+  keepLast(sim.character.longTerm, LONG_TERM_LIMIT);
+}
+
+// Reaching understanding writes an episode and a long-term entry.
+export function understand(sim, obj, attr) {
+  remember(sim, { tick: sim.tick, object: obj.id, kind: obj.kind, attr, significance: 2 });
+  addLongTerm(sim, { tick: sim.tick, kind: 'understanding', object: obj.id, objectKind: obj.kind, attr });
+}
+
+// Reflection: a pause to think over new significant experiences. It runs when enough new episodes
+// have built up, and never more often than REFLECT_COOLDOWN ticks.
+export const REFLECT_AFTER = 3;
+export const REFLECT_COOLDOWN = 300;
+export const REFLECTIONS_KEPT = 10;
+export const QUESTIONS_KEPT = 10;
+
+export function reflectionDue(sim) {
+  const c = sim.character;
+  const fresh = c.memory.filter((m) => m.tick > c.reflection.upTo).length;
+  return fresh >= REFLECT_AFTER && sim.tick - c.reflection.attemptAt >= REFLECT_COOLDOWN;
+}
+
+// What the reflection step is given: new episodes, open questions and recent long-term entries.
+export function reflectionInput(sim) {
+  const c = sim.character;
+  return {
+    episodes: c.memory.filter((m) => m.tick > c.reflection.upTo).slice(-8),
+    openQuestions: openQuestions(sim),
+    longTerm: c.longTerm.slice(-5),
+  };
+}
+
+// Marks an attempt, so a failed request also waits out the cooldown. Returns the start tick.
+export function beginReflection(sim) {
+  sim.character.reflection.attemptAt = sim.tick;
+  return sim.tick;
+}
+
+// Records what the reflection produced. Episodes up to startedAt are now covered.
+export function applyReflection(sim, result, startedAt) {
+  const c = sim.character;
+  const conclusion = cleanText(result?.conclusion);
+  const question = cleanText(result?.question);
+  const intention = cleanText(result?.intention);
+  c.reflections.push({ tick: startedAt, conclusion, question, intention });
+  keepLast(c.reflections, REFLECTIONS_KEPT);
+  if (conclusion) addLongTerm(sim, { tick: startedAt, kind: 'reflection', text: conclusion });
+  if (question) {
+    c.questions.push({ tick: startedAt, text: question, open: true });
+    keepLast(c.questions, QUESTIONS_KEPT);
+  }
+  c.reflection.upTo = startedAt;
+  return !!(conclusion || question || intention);
+}
+
+export function openQuestions(sim) {
+  return sim.character.questions.filter((q) => q.open).slice(-5).map((q) => q.text);
 }
 
 // Decision log: one entry per decision, kept to the most recent LOG_LIMIT.
@@ -450,6 +527,7 @@ function noteFailure(sim, key, cause) {
   f.count++;
   f.cause = cause;
   if (f.count >= FAILURE_LIMIT) f.until = sim.tick + FAILURE_MEMORY;
+  if (f.count === FAILURE_LIMIT) remember(sim, { tick: sim.tick, kind: 'avoided', target: key, cause, significance: 2 });
   sim.character.failures[key] = f;
   return cause;
 }
@@ -649,7 +727,7 @@ export function step(sim) {
             text: 'Sustained attention here reveals an opportunity to address words beyond the immediate surroundings. Its source and meaning are uncertain.' };
           sim.communication.discovery = discovery;
           sim.communication.seen = sim.communication.seen ?? { x: obj.x, y: obj.y, tick: sim.tick };
-          remember(sim, { ...discovery, kind: 'communication_discovery', source: 'observed' });
+          remember(sim, { ...discovery, kind: 'communication_discovery', source: 'observed', significance: 3 });
           queuePerception(sim, discovery.text);
         }
         // Each milestone is announced once per object and attribute, the first time it is reached.
@@ -660,7 +738,7 @@ export function step(sim) {
             obj.reached[key] = true;
             c.focus.progressed = true;
             queuePerception(sim, text(attr, obj.kind));
-            if (level === 0.5) remember(sim, { tick: sim.tick, object: obj.id, kind: obj.kind, attr });
+            if (level === 0.5) understand(sim, obj, attr);
           }
         }
       }
@@ -719,7 +797,7 @@ export function step(sim) {
       const reply = sim.inbox.find((m) => m.id === p.replyId);
       if (reply && reply.perceivedAt === null) {
         reply.perceivedAt = sim.tick;
-        remember(sim, { kind: 'creator_reply', source: 'heard', prayerId: p.prayerId, tick: sim.tick, text: reply.text });
+        remember(sim, { kind: 'creator_reply', source: 'heard', prayerId: p.prayerId, tick: sim.tick, text: reply.text, significance: 3 });
         communicationEvent(sim, 'reply_perceived', { prayerId: p.prayerId, text: reply.text });
       }
     }
@@ -844,6 +922,8 @@ export function snapshot(sim) {
       describe: isNight(sim.tick) ? 'dark, it is night' : lightAt(sim.tick) > 0.75 ? 'bright day' : 'dusk or dawn light',
     },
     memory: c.memory.slice(-MEMORY_IN_SNAPSHOT),
+    longTerm: c.longTerm.slice(-LONG_TERM_IN_SNAPSHOT),
+    openQuestions: openQuestions(sim),
     outcomes: c.outcomes.slice(-5),
     previousDecisions: sim.decisions.slice(-3).map((d) => ({ tick: d.tick, thought: d.thought, actions: d.actions })),
     repeated: repeatRun(sim) >= REPEAT_FLAG_AT
