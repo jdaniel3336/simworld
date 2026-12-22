@@ -31,6 +31,7 @@ export function fromSaveObject(save) {
       memory: Array.isArray(c.memory) ? c.memory : [],
       outcomes: Array.isArray(c.outcomes) ? c.outcomes : [],
       inventory: Array.isArray(c.inventory) ? c.inventory : [],
+      failures: c.failures && typeof c.failures === 'object' ? c.failures : {},
     },
     decisions: Array.isArray(s.decisions) ? s.decisions : [],
     lastDecisionTick: s.lastDecisionTick == null ? -Infinity : s.lastDecisionTick,
