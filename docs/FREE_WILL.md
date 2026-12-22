@@ -1,6 +1,6 @@
 # What "free will" means in Simworld
 
-**Status: Proposed.** Written to unblock Phase 2 (SIM-201 to SIM-206, epic #60). Final upon project owner approval (#37).
+**Status: Agreed.** Approved by the project owner (#37). Governs Phase 2 (SIM-201 to SIM-206, epic #60).
 
 ## Definition
 
