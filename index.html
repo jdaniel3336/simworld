@@ -36,6 +36,7 @@
     <button id="play">Pause</button>
     <button id="realtime">Sim time</button>
     <button id="export">Export log</button>
+    <button id="restart">Restart from scratch</button>
     <span id="tickLabel" class="meta"></span>
   </div>
   <div id="status"></div>
@@ -69,7 +70,10 @@
   let savedJson = null;
   try { savedJson = localStorage.getItem(SAVE_KEY); } catch { /* storage unavailable: run without saving */ }
   const sim = loadOrCreate(savedJson, 7);
+  // Set while a restart is in progress, so the old world is not written back before the reload.
+  let resetting = false;
   function saveNow() {
+    if (resetting) return;
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify(toSaveObject(sim)));
     } catch { /* quota or storage disabled: keep running */ }
@@ -169,6 +173,13 @@
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
+  // Delete the saved world and start again. The page reloads, so the old world is not kept in memory.
+  $('restart').onclick = () => {
+    if (!confirm('Start a new world? The current character, its memory, log and inbox will be deleted.')) return;
+    resetting = true;
+    try { localStorage.removeItem(SAVE_KEY); } catch { /* storage unavailable: nothing to delete */ }
+    location.reload();
+  };
   // Download the decision log as JSON.
   $('export').onclick = () => {
     const body = JSON.stringify({ exportedAt: new Date().toISOString(), tick: sim.tick, entries: sim.log, communicationEvents: sim.communication.events }, null, 2);
