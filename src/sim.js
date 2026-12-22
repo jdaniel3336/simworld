@@ -334,6 +334,10 @@ export function applyAction(sim, action) {
     case 'focus': {
       const obj = findObject(sim.world, action.target);
       if (!obj) break;
+      if (Object.keys(obj.awareness).length === 0) {
+        recordOutcome(sim, `focus ${obj.id}`, 'there is nothing to study about that');
+        break;
+      }
       const attr = action.attr && obj.awareness[action.attr] !== undefined
         ? action.attr : Object.keys(obj.awareness)[0];
       c.focus = { objectId: obj.id, attr, ticksLeft: Math.max(1, Math.min(60, action.ticks ?? 10)) };
@@ -469,7 +473,7 @@ export function step(sim) {
       const done = c.focus;
       const obj = findObject(sim.world, done.objectId);
       c.focus = null;
-      const level = obj ? obj.awareness[done.attr].toFixed(2) : '?';
+      const level = obj && obj.awareness[done.attr] !== undefined ? obj.awareness[done.attr].toFixed(2) : '?';
       recordOutcome(sim, `focus ${done.objectId}`, `finished; ${done.attr} awareness is ${level}`);
       if (!done.progressed) {
         queuePerception(sim, `Nothing new came of studying the ${done.attr} of the ${obj ? obj.kind : 'thing'}.`);

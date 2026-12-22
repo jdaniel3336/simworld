@@ -380,3 +380,13 @@ test('the walls block movement, and the door blocks only while it is shut', () =
   assert.ok(inPath && inPath.length > 0, 'the open door lets the character in');
   assert.ok(!inPath.some((p) => wall.x === p.x && wall.y === p.y));
 });
+
+test('studying something with nothing to learn about it does not crash the simulation', () => {
+  const sim = createSim(7);
+  const door = findObject(sim.world, 'door');
+  sim.character.x = door.x; sim.character.y = door.y - 1;
+  applyAction(sim, { type: 'focus', target: 'door', ticks: 5 });
+  assert.equal(sim.character.focus, null);
+  assert.equal(sim.character.outcomes.at(-1).result, 'there is nothing to study about that');
+  assert.doesNotThrow(() => { for (let i = 0; i < 5; i++) step(sim); });
+});
