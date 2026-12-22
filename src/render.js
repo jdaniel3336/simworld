@@ -60,6 +60,33 @@ function drawRock(ctx, sx, sy) {
   ctx.fill();
 }
 
+// A wall block: a box on the tile, with its top face at height h.
+function drawWall(ctx, sx, sy) {
+  const h = 16;
+  ctx.fillStyle = '#5a3c20';
+  ctx.beginPath();
+  ctx.moveTo(sx - TW / 2, sy + TH / 2 - h);
+  ctx.lineTo(sx, sy + TH - h);
+  ctx.lineTo(sx, sy + TH);
+  ctx.lineTo(sx - TW / 2, sy + TH / 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#7a5530';
+  ctx.beginPath();
+  ctx.moveTo(sx + TW / 2, sy + TH / 2 - h);
+  ctx.lineTo(sx, sy + TH - h);
+  ctx.lineTo(sx, sy + TH);
+  ctx.lineTo(sx + TW / 2, sy + TH / 2);
+  ctx.closePath();
+  ctx.fill();
+  drawDiamond(ctx, sx, sy - h, '#8c6a3d');
+}
+
+// The doorway: a dark panel when shut, an open black gap when open.
+function drawDoor(ctx, sx, sy, open) {
+  drawDiamond(ctx, sx, sy - 16, open ? '#120c06' : '#4a2f16');
+}
+
 function drawCabin(ctx, sx, sy) {
   // Walls
   ctx.fillStyle = '#7a4f2a';
@@ -194,6 +221,8 @@ export function render(sim, ctx, canvas, ui = {}) {
       if (o.kind === 'tree') drawTree(ctx, sx, cy);
       else if (o.kind === 'rock') drawRock(ctx, sx, cy);
       else if (o.kind === 'cabin') drawCabin(ctx, sx, cy);
+      else if (o.kind === 'wall') drawWall(ctx, sx, cy);
+      else if (o.kind === 'door') drawDoor(ctx, sx, cy, o.open);
     } });
   }
   drawables.push({ depth: c.x + c.y + 0.5, draw: () => {
