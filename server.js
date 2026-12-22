@@ -60,11 +60,14 @@ Your state also tells you:
 - "failures": moves that did not work and why. Do not repeat a failed move.
 - "nearby": objects around you. "blocked" means you cannot step onto it. "steps" is the walk to reach it, or null if there is no route.
 
-You have no information about whether anyone is watching. Do not infer observation or response from silence.`;
+You have no information about whether anyone is watching. Do not infer observation or response from silence.
+
+The actions listed here are not necessarily everything that is possible. You may investigate, experiment, combine things, or try something you have not tried before, even if no listed action describes it. You may also rest, wait, or simply live comfortably; you are not required to make progress. Your long-term understandings and open questions are yours: keep them in mind and let your past shape what you do next.`;
 
 const COMMUNICATION_GUIDANCE = `If your state includes a discovered communication capability, its actions and rules describe what is possible. Those actions are optional; silence is valid. Intending, arriving, thinking and waiting never send words. A separate pray action chooses final words and requires the saved intention, the location (when required), and sustained stationary time. Any physical action interrupts it, or use interrupt_prayer; only completion delivers. No response is guaranteed. Interpretations are your revisable beliefs, not verified facts. A heard voice may be questioned, accepted or disregarded; no worship or subject matter is required.`;
 
-async function decide(stateJson) {
+// Ask the local model for a JSON reply. Returns { status, body } ready to send back.
+async function chat(messages, numPredict) {
   let res;
   try {
     res = await fetch(`${OLLAMA}/api/chat`, {
@@ -74,11 +77,8 @@ async function decide(stateJson) {
         model: MODEL,
         stream: false,
         format: 'json',
-        options: { temperature: 0.9, num_predict: 400 },
-        messages: [
-          { role: 'system', content: SYSTEM + (JSON.parse(stateJson).communication ? '\n' + COMMUNICATION_GUIDANCE : '') },
-          { role: 'user', content: `Your state now:\n${stateJson}` },
-        ],
+        options: { temperature: 0.9, num_predict: numPredict },
+        messages,
       }),
     });
   } catch {
@@ -100,6 +100,30 @@ async function decide(stateJson) {
   }
 }
 
+async function decide(stateJson) {
+  return chat([
+    { role: 'system', content: SYSTEM + (JSON.parse(stateJson).communication ? '\n' + COMMUNICATION_GUIDANCE : '') },
+    { role: 'user', content: `Your state now:\n${stateJson}` },
+  ], 400);
+}
+
+// Reflection: the character looks back over recent experiences and replies with JSON.
+// It is asked to reach a conclusion from what it has lived through, not from a rule.
+const REFLECTION_SYSTEM = `You are the mind of the same character, pausing to think over what has happened to it lately. You are given your recent experiences, your long-term understandings and any open questions. Reply with ONLY a JSON object:
+{
+  "conclusion": "what you now understand from these experiences, first person, or empty",
+  "question": "one thing you now wonder about, or empty",
+  "intention": "something you might want to do next, or empty"
+}
+Base each field only on what the experiences show. Say nothing you did not experience. Leave a field empty rather than guessing.`;
+
+async function reflect(stateJson) {
+  return chat([
+    { role: 'system', content: REFLECTION_SYSTEM },
+    { role: 'user', content: `Your experiences:\n${stateJson}` },
+  ], 300);
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     if (req.method === 'GET' && req.url === '/version') {
@@ -107,10 +131,10 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify(VERSION));
       return;
     }
-    if (req.method === 'POST' && req.url === '/decide') {
+    if (req.method === 'POST' && (req.url === '/decide' || req.url === '/reflect')) {
       let raw = '';
       for await (const chunk of req) raw += chunk;
-      const out = await decide(raw);
+      const out = req.url === '/decide' ? await decide(raw) : await reflect(raw);
       res.writeHead(out.status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(out.body));
       return;

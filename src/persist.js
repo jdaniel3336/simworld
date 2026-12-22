@@ -40,6 +40,12 @@ export function fromSaveObject(save) {
       outcomes: Array.isArray(c.outcomes) ? c.outcomes : [],
       inventory: Array.isArray(c.inventory) ? c.inventory : [],
       failures: c.failures && typeof c.failures === 'object' ? c.failures : {},
+      longTerm: Array.isArray(c.longTerm) ? c.longTerm : [],
+      questions: Array.isArray(c.questions) ? c.questions : [],
+      reflections: Array.isArray(c.reflections) ? c.reflections : [],
+      reflection: c.reflection && typeof c.reflection === 'object'
+        ? { upTo: Number.isFinite(c.reflection.upTo) ? c.reflection.upTo : -1, attemptAt: Number.isFinite(c.reflection.attemptAt) ? c.reflection.attemptAt : -1e9 }
+        : { upTo: -1, attemptAt: -1e9 },
     },
     decisions: Array.isArray(s.decisions) ? s.decisions : [],
     lastDecisionTick: s.lastDecisionTick == null ? -Infinity : s.lastDecisionTick,

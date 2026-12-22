@@ -138,7 +138,7 @@ test('reaching understanding writes a memory entry with tick, object, kind and a
 test('memory is capped, and the snapshot shows only the most recent entries', () => {
   const sim = createSim(7);
   for (let i = 0; i < MEMORY_LIMIT + 15; i++) {
-    remember(sim, { tick: i, object: 'tree1', kind: 'tree', attr: 'bark' });
+    remember(sim, { tick: i, object: 'tree1', kind: 'tree', attr: 'bark', significance: 2 });
   }
   assert.equal(sim.character.memory.length, MEMORY_LIMIT);
   assert.equal(sim.character.memory[0].tick, 15, 'oldest entries were dropped');
