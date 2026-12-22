@@ -1,0 +1,115 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createSim, step, enqueueAction, queuePerception, updateAwareness, findPath,
+  validateAction, snapshot, sendUserMessage, findObject, ACTION_START_DELAY,
+  PERCEPTION_DELAY, AWARE_RATE, CABIN,
+} from '../src/sim.js';
+
+test('awareness grows faster the longer focus lasts (compounding)', () => {
+  const obj = { awareness: { shape: 0 } };
+  const gains = [];
+  let prev = 0;
+  for (let i = 0; i < 200; i++) {
+    const now = updateAwareness(obj, 'shape', true);
+    gains.push(now - prev);
+    prev = now;
+  }
+  // Before the cap is reached, each gain is larger than the last.
+  assert.ok(gains[10] > gains[1], 'gains grow as awareness grows');
+  assert.ok(gains[20] > gains[10]);
+  assert.ok(prev <= 1, 'capped at 1');
+  assert.equal(gains[199], 0, 'no further gain once capped');
+});
+
+test('awareness decays slowly when not focused and never below 0', () => {
+  const obj = { awareness: { shape: 0.5 } };
+  const after = updateAwareness(obj, 'shape', false);
+  assert.ok(after < 0.5 && after > 0.49);
+  obj.awareness.shape = 0;
+  assert.equal(updateAwareness(obj, 'shape', false), 0);
+});
+
+test('a single focus tick raises awareness by AWARE_RATE from zero', () => {
+  const obj = { awareness: { bark: 0 } };
+  assert.ok(Math.abs(updateAwareness(obj, 'bark', true) - AWARE_RATE) < 1e-9);
+});
+
+test('actions start only after ACTION_START_DELAY ticks', () => {
+  const sim = createSim(7);
+  enqueueAction(sim, { type: 'rest', ticks: 5 });
+  for (let i = 0; i < ACTION_START_DELAY - 1; i++) step(sim);
+  assert.equal(sim.character.resting, 0, 'not started early');
+  step(sim);
+  assert.ok(sim.character.resting > 0, 'started on time');
+});
+
+test('perceptions are delivered only after PERCEPTION_DELAY ticks', () => {
+  const sim = createSim(7);
+  queuePerception(sim, 'hello');
+  for (let i = 0; i < PERCEPTION_DELAY - 1; i++) step(sim);
+  assert.equal(sim.perceptions.length, 0, 'not delivered early');
+  step(sim);
+  assert.deepEqual(sim.perceptions, ['hello']);
+});
+
+test('user messages reach the character as perceptions after the delay', () => {
+  const sim = createSim(7);
+  sendUserMessage(sim, 'the tree is worth a look');
+  assert.equal(sim.inbox.at(-1).from, 'user');
+  for (let i = 0; i < PERCEPTION_DELAY; i++) step(sim);
+  assert.ok(sim.perceptions.some((p) => p.includes('the tree is worth a look')));
+});
+
+test('focus on a tree builds awareness only once the character is standing there', () => {
+  const sim = createSim(7);
+  // Pick a reachable tree that is a few steps away, so the test is not about walking far.
+  const tree = sim.world.objects
+    .filter((o) => o.kind === 'tree')
+    .find((o) => {
+      const p = findPath(sim.world, sim.character, { x: o.x, y: o.y, allowBlocked: true });
+      return p && p.length >= 2 && p.length <= 8;
+    });
+  assert.ok(tree, 'a nearby reachable tree exists');
+  enqueueAction(sim, { type: 'focus', target: tree.id, attr: 'bark', ticks: 40 });
+  // Walking takes time: awareness should not move until the character arrives.
+  for (let i = 0; i < 3; i++) step(sim);
+  assert.equal(tree.awareness.bark, 0, 'no awareness while still walking');
+  for (let i = 0; i < 80; i++) step(sim);
+  assert.ok(tree.awareness.bark > 0.2, `awareness grew to ${tree.awareness.bark}`);
+});
+
+test('pathing reaches a tile adjacent to an object, never through it', () => {
+  const sim = createSim(7);
+  const tree = sim.world.objects.find((o) => o.kind === 'tree');
+  const path = findPath(sim.world, sim.character, { x: tree.x, y: tree.y, allowBlocked: true });
+  assert.ok(path, 'path exists');
+  const end = path.at(-1) ?? sim.character;
+  assert.ok(Math.abs(end.x - tree.x) + Math.abs(end.y - tree.y) === 1, 'ends next to the tree');
+  assert.ok(!path.some((p) => p.x === tree.x && p.y === tree.y), 'never steps into the tree');
+});
+
+test('the character starts inside the cabin area on the hill', () => {
+  const sim = createSim(7);
+  const cabin = findObject(sim.world, 'cabin');
+  assert.equal(cabin.x, CABIN.x);
+  assert.equal(cabin.y, CABIN.y);
+  const elev = sim.world.tiles[sim.character.y][sim.character.x].elevation;
+  assert.ok(elev >= 3, 'hilltop is high ground');
+});
+
+test('validateAction rejects malformed actions and keeps valid ones', () => {
+  assert.equal(validateAction({ type: 'teleport' }), null);
+  assert.equal(validateAction({ type: 'move' }), null);
+  assert.deepEqual(validateAction({ type: 'move', target: 'tree3' }), { type: 'move', target: 'tree3' });
+  assert.deepEqual(validateAction({ type: 'rest', ticks: 4 }), { type: 'rest', ticks: 4 });
+  assert.equal(validateAction({ type: 'focus' }), null);
+});
+
+test('snapshot exposes nearby objects and their awareness for the AI', () => {
+  const sim = createSim(7);
+  const snap = snapshot(sim);
+  assert.ok(snap.nearby.length > 0);
+  assert.ok(snap.nearby.every((o) => typeof o.id === 'string' && o.awareness));
+  assert.ok(snap.position.elevation >= 0);
+});

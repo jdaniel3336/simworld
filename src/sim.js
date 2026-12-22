@@ -1,0 +1,315 @@
+// Pure simulation logic: world, character, awareness, action and perception queues.
+// No DOM or network access, so it can be unit tested in Node.
+
+export const GRID = 40;
+export const HILL_CENTER = { x: 20, y: 18 };
+export const CABIN = { x: 20, y: 17 };
+
+// Tuning
+export const AWARE_RATE = 0.02;   // growth per tick of focus: a += RATE * (1 + a)
+export const AWARE_DECAY = 0.002; // decay per tick when not focused
+export const ACTION_START_DELAY = 2; // ticks before an action begins
+export const PERCEPTION_DELAY = 3;   // ticks before a result is perceived
+
+let idCounter = 0;
+const nextId = (prefix) => `${prefix}${++idCounter}`;
+
+// Deterministic PRNG so worlds are reproducible in tests.
+export function makeRng(seed = 1) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function elevationAt(x, y) {
+  const d = Math.hypot(x - HILL_CENTER.x, (y - HILL_CENTER.y) * 1.2);
+  return Math.max(0, Math.round(6 - d * 0.6));
+}
+
+export function createWorld(seed = 7) {
+  const rng = makeRng(seed);
+  const tiles = [];
+  for (let y = 0; y < GRID; y++) {
+    const row = [];
+    for (let x = 0; x < GRID; x++) row.push({ x, y, elevation: elevationAt(x, y) });
+    tiles.push(row);
+  }
+  const objects = [];
+  objects.push({
+    id: 'cabin', kind: 'cabin', x: CABIN.x, y: CABIN.y, blocks: true,
+    awareness: { walls: 0, roof: 0, door: 0 },
+  });
+  // Scatter trees across the forest, keeping the hilltop clear.
+  for (let i = 0; i < 260; i++) {
+    const x = Math.floor(rng() * GRID);
+    const y = Math.floor(rng() * GRID);
+    if (Math.hypot(x - CABIN.x, y - CABIN.y) < 4) continue;
+    if (objects.some((o) => o.x === x && o.y === y)) continue;
+    objects.push({
+      id: nextId('tree'), kind: 'tree', x, y, blocks: true,
+      awareness: { shape: 0, bark: 0, leaves: 0, sounds: 0 },
+    });
+  }
+  for (let i = 0; i < 40; i++) {
+    const x = Math.floor(rng() * GRID);
+    const y = Math.floor(rng() * GRID);
+    if (Math.hypot(x - CABIN.x, y - CABIN.y) < 3) continue;
+    if (objects.some((o) => o.x === x && o.y === y)) continue;
+    objects.push({
+      id: nextId('rock'), kind: 'rock', x, y, blocks: true,
+      awareness: { shape: 0, texture: 0 },
+    });
+  }
+  return { tiles, objects, size: GRID };
+}
+
+export function isBlocked(world, x, y) {
+  if (x < 0 || y < 0 || x >= world.size || y >= world.size) return true;
+  return world.objects.some((o) => o.blocks && o.x === x && o.y === y);
+}
+
+// Breadth-first path over free tiles. Returns steps (excluding start), or null.
+// If `to.allowBlocked` is set, `to` is an object tile: the path ends on a free
+// tile next to it instead of entering it.
+export function findPath(world, from, to) {
+  const key = (x, y) => `${x},${y}`;
+  const isGoal = (x, y) => (to.allowBlocked
+    ? Math.abs(x - to.x) + Math.abs(y - to.y) === 1
+    : x === to.x && y === to.y);
+  if (isGoal(from.x, from.y) || (!to.allowBlocked && from.x === to.x && from.y === to.y)) return [];
+  const prev = new Map([[key(from.x, from.y), null]]);
+  const queue = [{ x: from.x, y: from.y }];
+  const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  let head = 0;
+  while (head < queue.length) {
+    const cur = queue[head++];
+    for (const [dx, dy] of dirs) {
+      const nx = cur.x + dx, ny = cur.y + dy;
+      const k = key(nx, ny);
+      if (prev.has(k) || isBlocked(world, nx, ny)) continue;
+      prev.set(k, cur);
+      if (isGoal(nx, ny)) return reconstruct(prev, k, key(from.x, from.y));
+      queue.push({ x: nx, y: ny });
+    }
+  }
+  return null;
+}
+
+function reconstruct(prev, endKey, startKey) {
+  const steps = [];
+  let k = endKey;
+  while (k !== startKey) {
+    const [x, y] = k.split(',').map(Number);
+    steps.unshift({ x, y });
+    const p = prev.get(k);
+    k = `${p.x},${p.y}`;
+  }
+  return steps;
+}
+
+// Awareness: compounding growth while focused, slow decay otherwise.
+export function updateAwareness(obj, attr, focused) {
+  const a = obj.awareness[attr] ?? 0;
+  if (focused) {
+    obj.awareness[attr] = Math.min(1, a + AWARE_RATE * (1 + a));
+  } else {
+    obj.awareness[attr] = Math.max(0, a - AWARE_DECAY);
+  }
+  return obj.awareness[attr];
+}
+
+export function createCharacter() {
+  return {
+    x: CABIN.x, y: CABIN.y + 1,
+    needs: { energy: 0.8, hunger: 0.3, comfort: 0.6 },
+    path: [],
+    focus: null,        // { objectId, attr, ticksLeft }
+    resting: 0,
+    thought: 'Where am I? The air smells of pine and the cabin door is open.',
+    memory: [],
+  };
+}
+
+export function createSim(seed = 7) {
+  return {
+    tick: 0,
+    world: createWorld(seed),
+    character: createCharacter(),
+    actionQueue: [],       // { startAt, action }
+    perceptionQueue: [],   // { deliverAt, text }
+    perceptions: [],       // delivered, awaiting the next decision
+    inbox: [],             // { from: 'ai'|'user', text, tick }
+    lastDecisionTick: -Infinity,
+    log: [],
+  };
+}
+
+export function enqueueAction(sim, action) {
+  sim.actionQueue.push({ startAt: sim.tick + ACTION_START_DELAY, action });
+}
+
+export function queuePerception(sim, text) {
+  sim.perceptionQueue.push({ deliverAt: sim.tick + PERCEPTION_DELAY, text });
+}
+
+export function findObject(world, id) {
+  return world.objects.find((o) => o.id === id);
+}
+
+// Resolve a target object id to a tile the character can stand next to.
+function startMove(sim, action) {
+  const c = sim.character;
+  let target;
+  if (action.target) {
+    const obj = findObject(sim.world, action.target);
+    if (!obj) return;
+    target = { x: obj.x, y: obj.y, allowBlocked: true };
+  } else if (Number.isFinite(action.x) && Number.isFinite(action.y)) {
+    target = { x: action.x, y: action.y };
+  } else {
+    return;
+  }
+  const path = findPath(sim.world, c, target);
+  if (path) c.path = path;
+}
+
+// Apply one queued action at its start time.
+export function applyAction(sim, action) {
+  const c = sim.character;
+  switch (action.type) {
+    case 'move':
+      startMove(sim, action);
+      break;
+    case 'focus': {
+      const obj = findObject(sim.world, action.target);
+      if (!obj) break;
+      const attr = action.attr && obj.awareness[action.attr] !== undefined
+        ? action.attr : Object.keys(obj.awareness)[0];
+      c.focus = { objectId: obj.id, attr, ticksLeft: Math.max(1, Math.min(60, action.ticks ?? 10)) };
+      const adjacent = Math.abs(obj.x - c.x) + Math.abs(obj.y - c.y) <= 1;
+      if (!adjacent) {
+        startMove(sim, { target: obj.id });
+        // No route to it: drop the focus rather than leave it hanging.
+        if (c.path.length === 0) c.focus = null;
+      }
+      break;
+    }
+    case 'rest':
+      c.resting = Math.max(1, Math.min(60, action.ticks ?? 10));
+      break;
+    case 'say':
+      sim.inbox.push({ from: 'ai', text: String(action.text ?? '').slice(0, 500), tick: sim.tick });
+      break;
+    case 'think':
+      c.thought = String(action.text ?? '').slice(0, 300);
+      break;
+    default:
+      break;
+  }
+}
+
+// Advance one tick of the world.
+export function step(sim) {
+  sim.tick++;
+  const c = sim.character;
+
+  // Start queued actions whose delay has elapsed.
+  const ready = sim.actionQueue.filter((q) => q.startAt <= sim.tick);
+  sim.actionQueue = sim.actionQueue.filter((q) => q.startAt > sim.tick);
+  for (const q of ready) applyAction(sim, q.action);
+
+  // Movement: one tile per tick along the path.
+  if (c.path.length) {
+    const next = c.path.shift();
+    if (!isBlocked(sim.world, next.x, next.y)) {
+      c.x = next.x;
+      c.y = next.y;
+    } else {
+      c.path = [];
+    }
+  }
+
+  // Focus: awareness grows for the focused attribute only while standing in view of it.
+  for (const obj of sim.world.objects) {
+    const focused = c.focus && c.focus.objectId === obj.id;
+    for (const attr of Object.keys(obj.awareness)) {
+      const isFocus = focused && c.focus.attr === attr && c.path.length === 0;
+      const before = obj.awareness[attr];
+      updateAwareness(obj, attr, isFocus);
+      if (isFocus && before < 0.5 && obj.awareness[attr] >= 0.5) {
+        queuePerception(sim, `You have come to understand the ${attr} of the ${obj.kind} well.`);
+      }
+    }
+  }
+  // The focus timer only runs while standing still; walking does not use it up.
+  if (c.focus && c.path.length === 0) {
+    c.focus.ticksLeft--;
+    if (c.focus.ticksLeft <= 0) c.focus = null;
+  }
+
+  // Needs drift; resting restores energy.
+  c.needs.hunger = Math.min(1, c.needs.hunger + 0.002);
+  c.needs.energy = c.resting > 0
+    ? Math.min(1, c.needs.energy + 0.01)
+    : Math.max(0, c.needs.energy - 0.001);
+  if (c.resting > 0) c.resting--;
+
+  // Deliver perceptions whose delay has elapsed.
+  const delivered = sim.perceptionQueue.filter((p) => p.deliverAt <= sim.tick);
+  sim.perceptionQueue = sim.perceptionQueue.filter((p) => p.deliverAt > sim.tick);
+  for (const p of delivered) sim.perceptions.push(p.text);
+
+  return sim;
+}
+
+// Inbox: user messages arrive as perceptions after the usual delay.
+export function sendUserMessage(sim, text) {
+  const clean = String(text ?? '').slice(0, 500);
+  sim.inbox.push({ from: 'user', text: clean, tick: sim.tick });
+  queuePerception(sim, `A voice from beyond says: "${clean}"`);
+}
+
+// Build the state snapshot that the AI decides from.
+export function snapshot(sim) {
+  const c = sim.character;
+  const near = sim.world.objects
+    .filter((o) => Math.hypot(o.x - c.x, o.y - c.y) <= 8)
+    .map((o) => ({
+      id: o.id, kind: o.kind, x: o.x, y: o.y,
+      awareness: Object.fromEntries(Object.entries(o.awareness).map(([k, v]) => [k, Number(v.toFixed(2))])),
+    }));
+  return {
+    tick: sim.tick,
+    position: { x: c.x, y: c.y, elevation: sim.world.tiles[c.y][c.x].elevation },
+    needs: c.needs,
+    thought: c.thought,
+    busy: { moving: c.path.length > 0, focus: c.focus, resting: c.resting > 0 },
+    perceptions: sim.perceptions.slice(-10),
+    nearby: near,
+    recentInbox: sim.inbox.slice(-6),
+  };
+}
+
+// Validate an action returned by the AI. Returns a safe action or null.
+const TYPES = new Set(['move', 'focus', 'rest', 'say', 'think', 'wait']);
+export function validateAction(a) {
+  if (!a || typeof a !== 'object' || !TYPES.has(a.type)) return null;
+  if (a.type === 'move') {
+    if (a.target && typeof a.target === 'string') return { type: 'move', target: a.target };
+    if (Number.isInteger(a.x) && Number.isInteger(a.y)) return { type: 'move', x: a.x, y: a.y };
+    return null;
+  }
+  if (a.type === 'focus') {
+    if (typeof a.target !== 'string') return null;
+    return { type: 'focus', target: a.target, attr: typeof a.attr === 'string' ? a.attr : undefined, ticks: Number(a.ticks) || 10 };
+  }
+  if (a.type === 'rest') return { type: 'rest', ticks: Number(a.ticks) || 10 };
+  if (a.type === 'say') return { type: 'say', text: String(a.text ?? '') };
+  if (a.type === 'think') return { type: 'think', text: String(a.text ?? '') };
+  return { type: 'wait' };
+}

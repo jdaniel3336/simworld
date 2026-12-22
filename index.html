@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Existence</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b1a12; color: #f0e6c8; font: 14px system-ui, sans-serif; overflow: hidden; }
+  #view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #panel { position: fixed; top: 12px; right: 12px; width: 300px; max-height: calc(100% - 24px);
+           background: rgba(10,10,14,0.82); border: 1px solid #3a3a2a; border-radius: 10px; padding: 12px;
+           display: flex; flex-direction: column; gap: 8px; }
+  #panel h2 { margin: 0; font-size: 15px; }
+  .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+  button { background: #2a2a22; color: #f0e6c8; border: 1px solid #5a5a40; border-radius: 6px; padding: 5px 9px; cursor: pointer; }
+  button:hover { background: #3a3a2c; }
+  input[type=text] { flex: 1; background: #151510; color: #f0e6c8; border: 1px solid #5a5a40; border-radius: 6px; padding: 6px; }
+  #inbox { overflow-y: auto; flex: 1; min-height: 160px; border: 1px solid #2c2c20; border-radius: 6px; padding: 6px; background: #0d0d09; }
+  .msg { margin: 4px 0; padding: 5px 7px; border-radius: 6px; line-height: 1.35; }
+  .msg.ai { background: #22301e; }
+  .msg.user { background: #2a2433; }
+  .meta { color: #9a9272; font-size: 11px; }
+  #status { color: #9a9272; font-size: 12px; }
+  #status.err { color: #e08a6a; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<div id="panel">
+  <h2>Existence</h2>
+  <div class="row">
+    <button id="play">Pause</button>
+    <button id="realtime">Sim time</button>
+    <span id="tickLabel" class="meta"></span>
+  </div>
+  <div id="status"></div>
+  <div class="meta">Inbox: messages from them, and yours. Replies reach them after a delay, and they may ignore you.</div>
+  <div id="inbox"></div>
+  <div class="row">
+    <input id="say" type="text" placeholder="Write to them or suggest something…" maxlength="500">
+    <button id="send">Send</button>
+  </div>
+</div>
+
+<script type="module">
+  import { createSim, step, sendUserMessage } from './src/sim.js';
+  import { render } from './src/render.js';
+  import { createAgent, shouldDecide, decide } from './src/agent.js';
+
+  const canvas = document.getElementById('view');
+  const ctx = canvas.getContext('2d');
+  const sim = createSim(7);
+  const agent = createAgent();
+
+  let running = true;
+  let realtime = false;
+  const SIM_MS = 200;      // fast simulated tick
+  const REAL_MS = 1000;    // one tick per real second
+  let lastTick = 0;
+
+  const $ = (id) => document.getElementById(id);
+  const inboxEl = $('inbox');
+  let renderedInbox = 0;
+
+  function resize() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  function renderInbox() {
+    while (renderedInbox < sim.inbox.length) {
+      const m = sim.inbox[renderedInbox++];
+      const div = document.createElement('div');
+      div.className = `msg ${m.from}`;
+      const who = m.from === 'ai' ? 'Them' : 'You';
+      div.innerHTML = `<div class="meta">${who} · tick ${m.tick}</div>`;
+      const t = document.createElement('div');
+      t.textContent = m.text;
+      div.appendChild(t);
+      inboxEl.appendChild(div);
+      inboxEl.scrollTop = inboxEl.scrollHeight;
+    }
+  }
+
+  function updateStatus() {
+    const s = $('status');
+    if (agent.mode === 'offline') {
+      s.className = 'err';
+      s.textContent = `Offline wanderer (AI unavailable: ${agent.error}). Start server.js with ANTHROPIC_API_KEY set.`;
+    } else {
+      s.className = '';
+      s.textContent = agent.pending ? 'Thinking…' : 'Living.';
+    }
+    $('tickLabel').textContent = `tick ${sim.tick}`;
+  }
+
+  $('play').onclick = () => {
+    running = !running;
+    $('play').textContent = running ? 'Pause' : 'Play';
+  };
+  $('realtime').onclick = () => {
+    realtime = !realtime;
+    $('realtime').textContent = realtime ? 'Real time' : 'Sim time';
+  };
+  const send = () => {
+    const text = $('say').value.trim();
+    if (!text) return;
+    sendUserMessage(sim, text);
+    $('say').value = '';
+  };
+  $('send').onclick = send;
+  $('say').addEventListener('keydown', (e) => { if (e.key === 'Enter') send(); });
+
+  function frame(now) {
+    const interval = realtime ? REAL_MS : SIM_MS;
+    if (running && now - lastTick >= interval) {
+      lastTick = now;
+      step(sim);
+      if (shouldDecide(agent, sim)) decide(agent, sim).then(renderInbox);
+    }
+    render(sim, ctx, canvas, { thought: sim.character.thought });
+    renderInbox();
+    updateStatus();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+</script>
+</body>
+</html>
