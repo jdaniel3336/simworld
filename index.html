@@ -28,7 +28,7 @@
 <canvas id="view"></canvas>
 
 <div id="panel">
-  <h2>Existence</h2>
+  <h2>Existence <span id="version" class="meta"></span></h2>
   <div class="row">
     <button id="play">Pause</button>
     <button id="realtime">Sim time</button>
@@ -140,6 +140,10 @@
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
+  // Build label in the panel header. Silent if the server has no version to report.
+  fetch('/version').then((r) => r.json()).then((v) => {
+    if (v.version != null) $('version').textContent = `v${v.version} · ${v.commit}`;
+  }).catch(() => {});
 </script>
 </body>
 </html>
