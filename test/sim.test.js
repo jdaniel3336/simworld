@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createSim, step, enqueueAction, queuePerception, updateAwareness, findPath,
   validateAction, snapshot, sendUserMessage, findObject, ACTION_START_DELAY,
-  PERCEPTION_DELAY, AWARE_RATE, CABIN, remember, MEMORY_LIMIT, MEMORY_IN_SNAPSHOT, createWorld, applyAction, recordDecision, MILESTONES, BERRY_REGROW, FORCED_REST, repeatRun, DECISION_HISTORY,
+  PERCEPTION_DELAY, AWARE_RATE, CABIN, remember, MEMORY_LIMIT, MEMORY_IN_SNAPSHOT, createWorld, applyAction, recordDecision, MILESTONES, BERRY_REGROW, FORCED_REST, lightAt, isNight, DAY_LENGTH, NIGHT_DRAIN, repeatRun, DECISION_HISTORY,
 } from '../src/sim.js';
 
 test('awareness grows faster the longer focus lasts (compounding)', () => {
@@ -260,4 +260,25 @@ test('comfort rises near the cabin and falls away from it', () => {
   far.character.needs.comfort = 0.5;
   for (let i = 0; i < 10; i++) step(far);
   assert.ok(far.character.needs.comfort < 0.5);
+});
+
+test('the day has a light cycle: noon is bright, midnight is dark', () => {
+  assert.equal(lightAt(0), 1);
+  assert.ok(Math.abs(lightAt(DAY_LENGTH / 2)) < 1e-9);
+  assert.equal(isNight(0), false);
+  assert.equal(isNight(DAY_LENGTH / 2), true);
+  const sim = createSim(7);
+  sim.tick = DAY_LENGTH / 2;
+  assert.equal(snapshot(sim).time.night, true);
+});
+
+test('energy drains faster at night than by day', () => {
+  const day = createSim(7);
+  const night = createSim(7);
+  night.tick = DAY_LENGTH / 2 - 1;
+  const d0 = day.character.needs.energy, n0 = night.character.needs.energy;
+  for (let i = 0; i < 10; i++) { step(day); step(night); }
+  const dayDrop = d0 - day.character.needs.energy;
+  const nightDrop = n0 - night.character.needs.energy;
+  assert.ok(nightDrop > dayDrop * (NIGHT_DRAIN - 0.5), `night ${nightDrop} vs day ${dayDrop}`);
 });

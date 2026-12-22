@@ -11,6 +11,18 @@ export const BERRY_REGROW = 120;      // ticks for one berry to grow back
 export const EXHAUSTED = 0.15;        // energy below this forces rest
 export const FORCED_REST = 30;        // ticks of forced rest
 export const COMFORT_RANGE = 2;       // tiles from the cabin that count as comfortable
+export const DAY_LENGTH = 600;        // ticks in one day and night
+export const NIGHT_BELOW = 0.35;      // light below this is night
+export const NIGHT_DRAIN = 3;         // energy drains this many times faster at night
+
+// Light from 0 (darkest) to 1 (noon). Tick 0 is noon.
+export function lightAt(tick) {
+  return 0.5 + 0.5 * Math.cos((2 * Math.PI * tick) / DAY_LENGTH);
+}
+
+export function isNight(tick) {
+  return lightAt(tick) < NIGHT_BELOW;
+}
 export const AWARE_RATE = 0.02;   // growth per tick of focus: a += RATE * (1 + a)
 export const AWARE_DECAY = 0.002; // decay per tick when not focused
 export const ACTION_START_DELAY = 2; // ticks before an action begins
@@ -384,7 +396,7 @@ export function step(sim) {
   c.needs.hunger = Math.min(1, c.needs.hunger + 0.002);
   c.needs.energy = c.resting > 0
     ? Math.min(1, c.needs.energy + 0.01)
-    : Math.max(0, c.needs.energy - 0.001);
+    : Math.max(0, c.needs.energy - 0.001 * (isNight(sim.tick) ? NIGHT_DRAIN : 1));
   const nearCabin = Math.abs(CABIN.x - c.x) + Math.abs(CABIN.y - c.y) <= COMFORT_RANGE;
   c.needs.comfort = Math.min(1, Math.max(0, c.needs.comfort + (nearCabin ? 0.005 : -0.001)));
   if (c.resting > 0) c.resting--;
@@ -431,6 +443,7 @@ export function snapshot(sim) {
     perceptions: sim.perceptions.slice(-10),
     nearby: near,
     recentInbox: sim.inbox.slice(-6),
+    time: { tick: sim.tick, light: Number(lightAt(sim.tick).toFixed(2)), night: isNight(sim.tick) },
     memory: c.memory.slice(-MEMORY_IN_SNAPSHOT),
     outcomes: c.outcomes.slice(-5),
     previousDecisions: sim.decisions.slice(-3).map((d) => ({ tick: d.tick, thought: d.thought, actions: d.actions })),
