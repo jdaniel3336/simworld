@@ -46,6 +46,7 @@ Each action is an object (never a plain string). Allowed actions:
 - {"type":"move","x":<int>,"y":<int>}      walk to a tile
 - {"type":"focus","target":"<object id>","attr":"<attribute>","ticks":<1-60>}  study something
 - {"type":"rest","ticks":<1-60>}
+- {"type":"eat","target":"<berry bush id>"}  pick a berry from a bush next to you (hunger falls)
 - {"type":"think","text":"..."}
 - {"type":"wait"}
 Use only object ids and attributes that appear in your state.`;

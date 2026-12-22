@@ -6,6 +6,11 @@ export const HILL_CENTER = { x: 20, y: 18 };
 export const CABIN = { x: 20, y: 17 };
 
 // Tuning
+export const BERRY_MAX = 3;           // berries on a bush when full
+export const BERRY_REGROW = 120;      // ticks for one berry to grow back
+export const EXHAUSTED = 0.15;        // energy below this forces rest
+export const FORCED_REST = 30;        // ticks of forced rest
+export const COMFORT_RANGE = 2;       // tiles from the cabin that count as comfortable
 export const AWARE_RATE = 0.02;   // growth per tick of focus: a += RATE * (1 + a)
 export const AWARE_DECAY = 0.002; // decay per tick when not focused
 export const ACTION_START_DELAY = 2; // ticks before an action begins
@@ -63,6 +68,18 @@ export function createWorld(seed = 7) {
     objects.push({
       id: nextId('rock'), kind: 'rock', x, y, blocks: true,
       awareness: { shape: 0, texture: 0 },
+    });
+  }
+  // Berry bushes: food for the character. Placed after the trees and rocks so their positions are unchanged.
+  for (let i = 0; i < 25; i++) {
+    const x = Math.floor(rng() * GRID);
+    const y = Math.floor(rng() * GRID);
+    if (Math.hypot(x - CABIN.x, y - CABIN.y) < 3) continue;
+    if (objects.some((o) => o.x === x && o.y === y)) continue;
+    objects.push({
+      id: nextId('berry'), kind: 'berries', x, y, blocks: true,
+      food: BERRY_MAX, regrow: 0,
+      awareness: { shape: 0, taste: 0 },
     });
   }
   return { tiles, objects, size: GRID };
@@ -240,6 +257,11 @@ function startMove(sim, action) {
 // Apply one queued action at its start time.
 export function applyAction(sim, action) {
   const c = sim.character;
+  // Too exhausted to do anything but rest, talk or think.
+  if (c.needs.energy < EXHAUSTED && !['rest', 'say', 'think', 'wait'].includes(action.type)) {
+    recordOutcome(sim, action.type, 'too tired; resting first');
+    return;
+  }
   switch (action.type) {
     case 'move': {
       const label = action.target ?? `${action.x},${action.y}`;
@@ -266,6 +288,21 @@ export function applyAction(sim, action) {
     case 'rest':
       c.resting = Math.max(1, Math.min(60, action.ticks ?? 10));
       break;
+    case 'eat': {
+      const obj = findObject(sim.world, action.target);
+      if (!obj || obj.kind !== 'berries') {
+        recordOutcome(sim, 'eat', 'no food there');
+      } else if (Math.abs(obj.x - c.x) + Math.abs(obj.y - c.y) > 1) {
+        recordOutcome(sim, `eat ${obj.id}`, 'not next to it');
+      } else if (obj.food <= 0) {
+        recordOutcome(sim, `eat ${obj.id}`, 'already picked clean');
+      } else {
+        obj.food--;
+        c.needs.hunger = Math.max(0, c.needs.hunger - 0.4);
+        recordOutcome(sim, `eat ${obj.id}`, `ate; ${obj.food} left on the bush`);
+      }
+      break;
+    }
     case 'say':
       sim.inbox.push({ from: 'ai', text: String(action.text ?? '').slice(0, 500), tick: sim.tick });
       break;
@@ -335,12 +372,30 @@ export function step(sim) {
     }
   }
 
-  // Needs drift; resting restores energy.
+  // Exhaustion forces rest: the character stops what it was doing.
+  if (c.needs.energy < EXHAUSTED && c.resting === 0) {
+    c.resting = FORCED_REST;
+    c.path = [];
+    c.focus = null;
+    recordOutcome(sim, 'rest', 'too tired; resting');
+  }
+
+  // Needs drift; resting restores energy; the cabin restores comfort.
   c.needs.hunger = Math.min(1, c.needs.hunger + 0.002);
   c.needs.energy = c.resting > 0
     ? Math.min(1, c.needs.energy + 0.01)
     : Math.max(0, c.needs.energy - 0.001);
+  const nearCabin = Math.abs(CABIN.x - c.x) + Math.abs(CABIN.y - c.y) <= COMFORT_RANGE;
+  c.needs.comfort = Math.min(1, Math.max(0, c.needs.comfort + (nearCabin ? 0.005 : -0.001)));
   if (c.resting > 0) c.resting--;
+
+  // Berry bushes grow back one berry at a time.
+  for (const obj of sim.world.objects) {
+    if (obj.kind === 'berries' && obj.food < BERRY_MAX) {
+      obj.regrow++;
+      if (obj.regrow >= BERRY_REGROW) { obj.food++; obj.regrow = 0; }
+    }
+  }
 
   // Deliver perceptions whose delay has elapsed.
   const delivered = sim.perceptionQueue.filter((p) => p.deliverAt <= sim.tick);
@@ -364,6 +419,7 @@ export function snapshot(sim) {
     .filter((o) => Math.hypot(o.x - c.x, o.y - c.y) <= 8)
     .map((o) => ({
       id: o.id, kind: o.kind, x: o.x, y: o.y,
+      ...(o.food !== undefined ? { food: o.food } : {}),
       awareness: Object.fromEntries(Object.entries(o.awareness).map(([k, v]) => [k, Number(v.toFixed(2))])),
     }));
   return {
@@ -385,7 +441,7 @@ export function snapshot(sim) {
 }
 
 // Validate an action returned by the AI. Returns a safe action or null.
-const TYPES = new Set(['move', 'focus', 'rest', 'say', 'think', 'wait']);
+const TYPES = new Set(['move', 'focus', 'rest', 'eat', 'say', 'think', 'wait']);
 export function validateAction(a) {
   if (!a || typeof a !== 'object' || !TYPES.has(a.type)) return null;
   if (a.type === 'move') {
@@ -398,6 +454,7 @@ export function validateAction(a) {
     return { type: 'focus', target: a.target, attr: typeof a.attr === 'string' ? a.attr : undefined, ticks: Number(a.ticks) || 10 };
   }
   if (a.type === 'rest') return { type: 'rest', ticks: Number(a.ticks) || 10 };
+  if (a.type === 'eat') return typeof a.target === 'string' ? { type: 'eat', target: a.target } : null;
   if (a.type === 'say') return { type: 'say', text: String(a.text ?? '') };
   if (a.type === 'think') return { type: 'think', text: String(a.text ?? '') };
   return { type: 'wait' };

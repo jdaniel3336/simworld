@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createSim, step, enqueueAction, queuePerception, updateAwareness, findPath,
   validateAction, snapshot, sendUserMessage, findObject, ACTION_START_DELAY,
-  PERCEPTION_DELAY, AWARE_RATE, CABIN, remember, MEMORY_LIMIT, MEMORY_IN_SNAPSHOT, createWorld, applyAction, recordDecision, MILESTONES, repeatRun, DECISION_HISTORY,
+  PERCEPTION_DELAY, AWARE_RATE, CABIN, remember, MEMORY_LIMIT, MEMORY_IN_SNAPSHOT, createWorld, applyAction, recordDecision, MILESTONES, BERRY_REGROW, FORCED_REST, repeatRun, DECISION_HISTORY,
 } from '../src/sim.js';
 
 test('awareness grows faster the longer focus lasts (compounding)', () => {
@@ -218,4 +218,46 @@ test('a focus session that reaches no milestone says nothing new came of it', ()
   applyAction(sim, { type: 'focus', target: tree.id, attr: 'leaves', ticks: 2 });
   for (let i = 0; i < 5; i++) step(sim);
   assert.ok(sim.perceptions.some((t) => /Nothing new came of studying the leaves/.test(t)));
+});
+
+test('eating a berry from beside the bush lowers hunger and uses one berry', () => {
+  const sim = createSim(7);
+  const bush = sim.world.objects.find((o) => o.kind === 'berries');
+  sim.character.x = bush.x; sim.character.y = bush.y - 1;
+  sim.character.needs.hunger = 0.9;
+  const food = bush.food;
+  applyAction(sim, { type: 'eat', target: bush.id });
+  assert.equal(bush.food, food - 1);
+  assert.ok(Math.abs(sim.character.needs.hunger - 0.5) < 1e-9);
+});
+
+test('berry bushes grow back one berry at a time', () => {
+  const sim = createSim(7);
+  const bush = sim.world.objects.find((o) => o.kind === 'berries');
+  bush.food = 0;
+  for (let i = 0; i < BERRY_REGROW; i++) step(sim);
+  assert.equal(bush.food, 1);
+});
+
+test('exhaustion forces rest, and other actions are refused until it passes', () => {
+  const sim = createSim(7);
+  sim.character.needs.energy = 0.1;
+  step(sim);
+  assert.ok(sim.character.resting >= FORCED_REST - 1, 'forced rest started');
+  applyAction(sim, { type: 'move', x: 1, y: 1 });
+  assert.equal(sim.character.path.length, 0, 'move refused while exhausted');
+  assert.equal(sim.character.outcomes.at(-1).result, 'too tired; resting first');
+});
+
+test('comfort rises near the cabin and falls away from it', () => {
+  const near = createSim(7);
+  near.character.needs.comfort = 0.5;
+  for (let i = 0; i < 10; i++) step(near);
+  assert.ok(near.character.needs.comfort > 0.5);
+
+  const far = createSim(7);
+  far.character.x = 0; far.character.y = 39;
+  far.character.needs.comfort = 0.5;
+  for (let i = 0; i < 10; i++) step(far);
+  assert.ok(far.character.needs.comfort < 0.5);
 });
