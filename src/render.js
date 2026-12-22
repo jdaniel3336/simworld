@@ -98,36 +98,69 @@ function drawWall(ctx, sx, sy) {
   drawDiamond(ctx, sx, sy - h, '#8c6a3d');
 }
 
-// The doorway: a dark panel when shut, an open black gap when open.
-function drawDoor(ctx, sx, sy, open) {
-  drawDiamond(ctx, sx, sy - 16, open ? '#120c06' : '#4a2f16');
+// Screen point for a world position on the ground at elevation elev, raised h pixels.
+// Matches project() and the tile centres used by the other drawing code.
+function groundAt(x, y, elev, h = 0) {
+  return [(x - y) * (TW / 2), (x + y) * (TH / 2) - elev * EL + TH / 2 - h];
 }
 
-function drawCabin(ctx, sx, sy) {
-  // Walls
-  ctx.fillStyle = '#7a4f2a';
-  ctx.fillRect(sx - 22, sy - 30, 44, 30);
-  ctx.strokeStyle = '#4e3017';
-  ctx.strokeRect(sx - 22, sy - 30, 44, 30);
-  // Log lines
-  ctx.strokeStyle = '#5c3a1d';
-  for (let i = 1; i < 4; i++) {
-    ctx.beginPath();
-    ctx.moveTo(sx - 22, sy - 30 + i * 7.5);
-    ctx.lineTo(sx + 22, sy - 30 + i * 7.5);
-    ctx.stroke();
-  }
-  // Roof
-  ctx.fillStyle = '#4a2f18';
+// The doorway: a wooden floor, dark when open. A shut door is a panel across the outer edge.
+// Each point takes the elevation of its own tile, because the cabin ground is not level.
+function drawDoor(ctx, world, o, sx, cy) {
+  const elev = world.tiles[o.y][o.x].elevation;
+  drawDiamond(ctx, sx, cy - TH / 2, o.open ? '#2a1c0e' : '#6b4a2b');
+  if (o.open) return;
+  const [ax, ay] = groundAt(o.x - 0.5, o.y + 0.5, elev);
+  const [bx, by] = groundAt(o.x + 0.5, o.y + 0.5, elev);
+  const h = 16;
   ctx.beginPath();
-  ctx.moveTo(sx - 28, sy - 28);
-  ctx.lineTo(sx, sy - 50);
-  ctx.lineTo(sx + 28, sy - 28);
+  ctx.moveTo(ax, ay);
+  ctx.lineTo(bx, by);
+  ctx.lineTo(bx, by - h);
+  ctx.lineTo(ax, ay - h);
   ctx.closePath();
+  ctx.fillStyle = '#4a2f16';
   ctx.fill();
-  // Door
-  ctx.fillStyle = '#2b1a0c';
-  ctx.fillRect(sx - 5, sy - 16, 10, 16);
+  ctx.strokeStyle = '#2e1c0c';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+}
+
+// The cabin's floor: one wooden tile at the centre of the walls. Drawn before the walls.
+function drawCabinFloor(ctx, sx, cy) {
+  drawDiamond(ctx, sx, cy - TH / 2, '#6b4a2b');
+}
+
+// The cabin's roof: a low pyramid over the 3x3 walls, resting on the wall tops. It is drawn
+// after the walls, so the back faces go first and the front faces cover them.
+function drawCabinRoof(ctx, world, o) {
+  const { x: cx, y: cy } = o;
+  const over = 1.7; // eaves overhang the walls a little
+  const eave = 16;  // wall height
+  const ridge = 44; // apex height
+  const elevAt = (x, y) => world.tiles[y][x].elevation;
+  const corner = (x, y, tx, ty) => groundAt(x, y, elevAt(tx, ty), eave);
+  const N = corner(cx - over, cy - over, cx - 1, cy - 1);
+  const E = corner(cx + over, cy - over, cx + 1, cy - 1);
+  const S = corner(cx + over, cy + over, cx + 1, cy + 1);
+  const W = corner(cx - over, cy + over, cx - 1, cy + 1);
+  const A = groundAt(cx, cy, elevAt(cx, cy), ridge);
+  const face = (p, q, colour) => {
+    ctx.beginPath();
+    ctx.moveTo(p[0], p[1]);
+    ctx.lineTo(q[0], q[1]);
+    ctx.lineTo(A[0], A[1]);
+    ctx.closePath();
+    ctx.fillStyle = colour;
+    ctx.fill();
+    ctx.strokeStyle = '#2e1c0c';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  };
+  face(N, E, '#3d2715');  // back, north-east
+  face(W, N, '#4a2f18');  // back, north-west
+  face(E, S, '#6a4426');  // front, south-east
+  face(S, W, '#573820');  // front, south-west
 }
 
 function drawCharacter(ctx, sx, sy, moving) {
@@ -232,16 +265,19 @@ export function render(sim, ctx, canvas, ui = {}) {
   // Objects and character, sorted back to front.
   const drawables = [];
   for (const o of world.objects) {
-    drawables.push({ depth: o.x + o.y, draw: () => {
+    // The cabin floor is drawn under its walls; the roof goes on top of them.
+    const depth = o.kind === 'cabin' ? o.x + o.y - 2.5 : o.x + o.y;
+    drawables.push({ depth, draw: () => {
       const { sx, sy } = project(o.x, o.y, world.tiles[o.y][o.x].elevation);
       const cy = sy + TH / 2;
       if (o.kind === 'tree') drawTree(ctx, sx, cy);
       else if (o.kind === 'rock') drawRock(ctx, sx, cy);
       else if (o.kind === 'standing stone') drawStandingStone(ctx, sx, cy);
-      else if (o.kind === 'cabin') drawCabin(ctx, sx, cy);
+      else if (o.kind === 'cabin') drawCabinFloor(ctx, sx, cy);
       else if (o.kind === 'wall') drawWall(ctx, sx, cy);
-      else if (o.kind === 'door') drawDoor(ctx, sx, cy, o.open);
+      else if (o.kind === 'door') drawDoor(ctx, world, o, sx, cy);
     } });
+    if (o.kind === 'cabin') drawables.push({ depth: o.x + o.y + 2.5, draw: () => drawCabinRoof(ctx, world, o) });
   }
   drawables.push({ depth: c.x + c.y + 0.5, draw: () => {
     const cy = cam.sy + TH / 2;
