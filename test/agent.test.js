@@ -132,14 +132,14 @@ test('the decision log is capped at LOG_LIMIT, keeping the most recent entries',
   assert.equal(sim.log.at(-1).tick, LOG_LIMIT + 4);
 });
 
-test('an AI message identical to the last one is not added to the inbox again', () => {
+test('legacy AI message fields never deliver to the inbox', () => {
   const sim = createSim(7);
   applyDecision(sim, { message: 'Hello?' });
   applyDecision(sim, { message: 'Hello?' });
   applyDecision(sim, { message: '   ' });
   applyDecision(sim, {});
   applyDecision(sim, { message: 'Anyone there?' });
-  assert.deepEqual(sim.inbox.map((m) => m.text), ['Hello?', 'Anyone there?']);
+  assert.deepEqual(sim.inbox, []);
 });
 
 test('log entries include the raw reply, the busy state and the memory shown to the AI', async () => {
@@ -153,7 +153,7 @@ test('log entries include the raw reply, the busy state and the memory shown to 
   }
   const [entry] = sim.log;
   assert.equal(entry.raw, '{"thought":"x"}');
-  assert.deepEqual(entry.busy, { moving: false, focus: null, resting: false });
+  assert.deepEqual(entry.busy, { praying: false, moving: false, focus: null, resting: false });
   assert.deepEqual(entry.memory, []);
 });
 
@@ -232,21 +232,21 @@ test('applyDecision accepts at most four actions from one decision', () => {
   assert.equal(applyDecision(sim, { actions: five }).length, 4);
 });
 
-test('a message claiming an action the decision did not include is not sent, and the log says why', async () => {
+test('direct messages are refused with or without accompanying actions', async () => {
   const sim = createSim(7);
   applyDecision(sim, { message: 'I just ate a berry.', actions: [{ type: 'wait' }] });
   assert.deepEqual(sim.inbox, [], 'not sent');
   const sim2 = createSim(7);
   applyDecision(sim2, { message: 'I just ate a berry.', actions: [{ type: 'eat', target: 'berry1' }] });
-  assert.equal(sim2.inbox.length, 1, 'sent when the action is there');
+  assert.equal(sim2.inbox.length, 0, 'even an accompanying action cannot bypass prayer');
 });
 
-test('a message describing a state is not treated as an action claim', () => {
-  assert.equal(messageRejectReason('The door is closed and the sky is grey.', []), null);
-  assert.match(messageRejectReason('I am opening the door now.', []), /opening or closing the door/);
+test('legacy message diagnostics explain that every direct message is disabled', () => {
+  assert.match(messageRejectReason('The door is closed and the sky is grey.', []), /direct messages disabled/);
+  assert.match(messageRejectReason('I am opening the door now.', []), /completed prayer/);
 });
 
-test('a decision that claims an action it did not take is logged with a reason', async () => {
+test('a legacy direct-message attempt is logged with the prayer-only rejection reason', async () => {
   const sim = createSim(7);
   const agent = createAgent();
   const restore = stubFetch(async () => okResponse({ thought: 'x', actions: [], message: 'I am walking to the stream.' }));
@@ -255,6 +255,6 @@ test('a decision that claims an action it did not take is logged with a reason',
   } finally {
     restore();
   }
-  assert.match(sim.log[0].messageRejected, /moving/);
+  assert.match(sim.log[0].messageRejected, /completed prayer/);
   assert.equal(sim.inbox.length, 0);
 });

@@ -38,8 +38,7 @@ Understanding works through attention. Focusing on something for a sustained tim
 Each turn you receive your state as JSON. Reply with ONLY a JSON object, no prose outside it:
 {
   "thought": "short inner thought, first person",
-  "actions": [ one or more action objects ],
-  "message": "optional text to send to the outside voice, or omit"
+  "actions": [ zero or more action objects ]
 }
 Each action is an object (never a plain string). Allowed actions:
 - {"type":"move","target":"<object id>"}  walk next to an object
@@ -52,7 +51,7 @@ Each action is an object (never a plain string). Allowed actions:
 - {"type":"door","open":true|false}  open or close the cabin door when you are near the cabin
 - {"type":"think","text":"..."}
 - {"type":"wait"}
-Use only object ids and attributes that appear in your state.
+Use only object ids and attributes that appear in your state. Thoughts are private observer history, never messages. There is no message, message_user or say action.
 
 Your state also tells you:
 - "doing": what your body is doing right now.
@@ -60,7 +59,10 @@ Your state also tells you:
 - "options": things you can do from where you stand right now, with the exact action to send. Prefer these.
 - "failures": moves that did not work and why. Do not repeat a failed move.
 - "nearby": objects around you. "blocked" means you cannot step onto it. "steps" is the walk to reach it, or null if there is no route.
-Only say in your message that you did something if your reply includes that action.`;
+
+You have no information about whether anyone is watching. Do not infer observation or response from silence.`;
+
+const COMMUNICATION_GUIDANCE = `If your state includes a discovered communication capability, its actions and rules describe what is possible. Those actions are optional; silence is valid. Intending, arriving, thinking and waiting never send words. A separate pray action chooses final words and requires the saved intention, the location (when required), and sustained stationary time. Any physical action interrupts it, or use interrupt_prayer; only completion delivers. No response is guaranteed. Interpretations are your revisable beliefs, not verified facts. A heard voice may be questioned, accepted or disregarded; no worship or subject matter is required.`;
 
 async function decide(stateJson) {
   let res;
@@ -74,7 +76,7 @@ async function decide(stateJson) {
         format: 'json',
         options: { temperature: 0.9, num_predict: 400 },
         messages: [
-          { role: 'system', content: SYSTEM },
+          { role: 'system', content: SYSTEM + (JSON.parse(stateJson).communication ? '\n' + COMMUNICATION_GUIDANCE : '') },
           { role: 'user', content: `Your state now:\n${stateJson}` },
         ],
       }),

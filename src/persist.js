@@ -1,8 +1,8 @@
 // Save and load the simulation. Pure functions: no storage access here, so they can be tested in Node.
 // The page decides where the JSON lives (localStorage) and when to write it.
-import { createSim } from './sim.js';
+import { createSim, createCommunication, communicationConfig, ensureLandmark } from './sim.js';
 
-// Bump this whenever the shape of a saved sim changes. Saves with another version are ignored.
+// Keep version 1: additive fields are migrated so existing worlds and inboxes survive.
 export const SAVE_VERSION = 1;
 
 // Wrap a sim for storage. JSON.stringify turns -Infinity into null, so fromSaveObject restores it.
@@ -23,11 +23,19 @@ export function fromSaveObject(save) {
   for (const key of ['actionQueue', 'perceptionQueue', 'perceptions', 'inbox', 'log']) {
     if (!Array.isArray(s[key])) return null;
   }
+  // Clone before migration; callers may retain the parsed save for comparison/recovery.
+  const world = structuredClone(s.world);
+  ensureLandmark(world);
+  const communication = { ...createCommunication(), ...structuredClone(s.communication ?? {}) };
+  communication.config = communicationConfig(communication.config);
   return {
     ...s,
+    world,
+    communication,
     // Saves from before a field existed get an empty value, so the snapshot never sees undefined.
     character: {
       ...c,
+      thoughtHistory: Array.isArray(c.thoughtHistory) ? c.thoughtHistory : [{ tick: s.tick, text: c.thought ?? '' }],
       memory: Array.isArray(c.memory) ? c.memory : [],
       outcomes: Array.isArray(c.outcomes) ? c.outcomes : [],
       inventory: Array.isArray(c.inventory) ? c.inventory : [],
