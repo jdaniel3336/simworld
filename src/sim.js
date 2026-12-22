@@ -157,6 +157,16 @@ export function queuePerception(sim, text) {
   sim.perceptionQueue.push({ deliverAt: sim.tick + PERCEPTION_DELAY, text });
 }
 
+// Memory: things the character has come to understand. Old entries are dropped past the cap.
+export const MEMORY_LIMIT = 50;     // entries kept on the character
+export const MEMORY_IN_SNAPSHOT = 10; // most recent entries shown to the AI
+
+export function remember(sim, entry) {
+  const memory = sim.character.memory;
+  memory.push(entry);
+  if (memory.length > MEMORY_LIMIT) memory.splice(0, memory.length - MEMORY_LIMIT);
+}
+
 export function findObject(world, id) {
   return world.objects.find((o) => o.id === id);
 }
@@ -243,6 +253,7 @@ export function step(sim) {
       updateAwareness(obj, attr, isFocus);
       if (isFocus && before < 0.5 && obj.awareness[attr] >= 0.5) {
         queuePerception(sim, `You have come to understand the ${attr} of the ${obj.kind} well.`);
+        remember(sim, { tick: sim.tick, object: obj.id, kind: obj.kind, attr });
       }
     }
   }
@@ -292,6 +303,7 @@ export function snapshot(sim) {
     perceptions: sim.perceptions.slice(-10),
     nearby: near,
     recentInbox: sim.inbox.slice(-6),
+    memory: c.memory.slice(-MEMORY_IN_SNAPSHOT),
   };
 }
 
