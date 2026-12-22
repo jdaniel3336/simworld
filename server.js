@@ -6,9 +6,22 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const PORT = Number(process.env.PORT) || 8787;
+
+// Version: commit count on the checked-out branch plus the short hash. Merges to main add
+// commits, so this goes up with each merge. Read once at startup; null if git is unavailable.
+function readVersion() {
+  const git = (...args) => execFileSync('git', ['-C', __dirname, ...args], { encoding: 'utf8' }).trim();
+  try {
+    return { version: Number(git('rev-list', '--count', 'HEAD')), commit: git('rev-parse', '--short', 'HEAD') };
+  } catch {
+    return { version: null, commit: null };
+  }
+}
+const VERSION = readVersion();
 const OLLAMA = process.env.OLLAMA_URL || 'http://localhost:11434';
 const MODEL = process.env.OLLAMA_MODEL || 'hf.co/Qwen/Qwen2.5-3B-Instruct-GGUF:Q4_K_M';
 
@@ -75,6 +88,11 @@ async function decide(stateJson) {
 
 const server = http.createServer(async (req, res) => {
   try {
+    if (req.method === 'GET' && req.url === '/version') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(VERSION));
+      return;
+    }
     if (req.method === 'POST' && req.url === '/decide') {
       let raw = '';
       for await (const chunk of req) raw += chunk;
