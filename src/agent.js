@@ -1,5 +1,5 @@
 // Browser side of the AI: asks the server for a decision, validates it, and queues it.
-import { snapshot, validateAction, enqueueAction } from './sim.js';
+import { snapshot, validateAction, enqueueAction, logEntry } from './sim.js';
 
 const DECIDE_EVERY = 5; // ticks between decisions when nothing new has happened
 
@@ -23,6 +23,9 @@ export async function decide(agent, sim) {
   // Perceptions up to here are the ones this request is about. Anything delivered
   // while we wait must survive for the next decision.
   const seen = sim.perceptions.length;
+  let accepted = [];
+  let offline = false;
+  let message = null;
   try {
     const res = await fetch('/decide', {
       method: 'POST',
@@ -31,31 +34,50 @@ export async function decide(agent, sim) {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    applyDecision(sim, data);
+    accepted = applyDecision(sim, data);
+    message = data.message ? String(data.message).slice(0, 500) : null;
     agent.error = null;
     agent.mode = 'ai';
   } catch (err) {
     // No key or server down: fall back to a visibly-labelled offline wanderer so the world keeps moving.
     agent.error = String(err.message || err);
     agent.mode = 'offline';
-    applyDecision(sim, offlinePolicy(sim));
+    offline = true;
+    accepted = applyDecision(sim, offlinePolicy(sim));
   } finally {
+    logEntry(sim, {
+      tick: sim.tick,
+      position: { x: sim.character.x, y: sim.character.y },
+      needs: { ...sim.character.needs },
+      perceptions: state.perceptions,
+      thought: sim.character.thought,
+      actions: accepted,
+      message,
+      offline,
+      error: offline ? agent.error : null,
+    });
     sim.perceptions = sim.perceptions.slice(seen);
     agent.pending = false;
   }
 }
 
+// Apply a decision from the AI or the offline policy. Returns the actions that passed validation.
 export function applyDecision(sim, data) {
   if (data.thought) sim.character.thought = String(data.thought).slice(0, 300);
   const actions = Array.isArray(data.actions) ? data.actions : [];
+  const accepted = [];
   for (const raw of actions.slice(0, 4)) {
     const a = validateAction(raw);
-    if (a) enqueueAction(sim, a);
+    if (a) {
+      enqueueAction(sim, a);
+      accepted.push(a);
+    }
   }
   if (data.message) {
     // The AI's message to the outside voice shows up in the inbox right away.
     sim.inbox.push({ from: 'ai', text: String(data.message).slice(0, 500), tick: sim.tick });
   }
+  return accepted;
 }
 
 // Offline fallback: curious but simple. Used only when the server cannot reach the AI.

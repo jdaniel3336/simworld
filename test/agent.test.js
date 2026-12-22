@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createSim } from '../src/sim.js';
-import { createAgent, decide } from '../src/agent.js';
+import { createSim, logEntry, LOG_LIMIT } from '../src/sim.js';
+import { createAgent, decide, applyDecision } from '../src/agent.js';
 
 // Replace the global fetch with a stub whose response we control.
 function stubFetch(handler) {
@@ -76,4 +76,58 @@ test('perceptions survive the offline fallback path too', async () => {
 
   assert.equal(agent.mode, 'offline');
   assert.deepEqual(sim.perceptions, ['during']);
+});
+
+test('each AI decision adds one log entry with the state, thought, accepted actions and message', async () => {
+  const sim = createSim(7);
+  const agent = createAgent();
+  sim.perceptions.push('a bird called');
+  const restore = stubFetch(async () => okResponse({
+    thought: 'I should look at the tree.',
+    actions: [{ type: 'rest', ticks: 4 }, { type: 'teleport' }],
+    message: 'Hello?',
+  }));
+  try {
+    await decide(agent, sim);
+  } finally {
+    restore();
+  }
+  assert.equal(sim.log.length, 1);
+  const [entry] = sim.log;
+  assert.equal(entry.offline, false);
+  assert.equal(entry.error, null);
+  assert.equal(entry.thought, 'I should look at the tree.');
+  assert.deepEqual(entry.perceptions, ['a bird called']);
+  assert.deepEqual(entry.actions, [{ type: 'rest', ticks: 4 }], 'only validated actions are logged');
+  assert.equal(entry.message, 'Hello?');
+  assert.deepEqual(entry.position, { x: sim.character.x, y: sim.character.y });
+});
+
+test('a decision made by the offline fallback is logged as offline with the error', async () => {
+  const sim = createSim(7);
+  const agent = createAgent();
+  const restore = stubFetch(async () => { throw new TypeError('fetch failed'); });
+  try {
+    await decide(agent, sim);
+  } finally {
+    restore();
+  }
+  assert.equal(sim.log.length, 1);
+  assert.equal(sim.log[0].offline, true);
+  assert.equal(sim.log[0].error, 'fetch failed');
+  assert.ok(sim.log[0].actions.length > 0, 'the fallback chose something');
+});
+
+test('applyDecision returns only the actions it accepted', () => {
+  const sim = createSim(7);
+  const accepted = applyDecision(sim, { actions: [{ type: 'wait' }, { type: 'nope' }, null] });
+  assert.deepEqual(accepted, [{ type: 'wait' }]);
+});
+
+test('the decision log is capped at LOG_LIMIT, keeping the most recent entries', () => {
+  const sim = createSim(7);
+  for (let i = 0; i < LOG_LIMIT + 5; i++) logEntry(sim, { tick: i });
+  assert.equal(sim.log.length, LOG_LIMIT);
+  assert.equal(sim.log[0].tick, 5);
+  assert.equal(sim.log.at(-1).tick, LOG_LIMIT + 4);
 });

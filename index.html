@@ -32,6 +32,7 @@
   <div class="row">
     <button id="play">Pause</button>
     <button id="realtime">Sim time</button>
+    <button id="export">Export log</button>
     <span id="tickLabel" class="meta"></span>
   </div>
   <div id="status"></div>
@@ -140,6 +141,16 @@
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
+  // Download the decision log as JSON.
+  $('export').onclick = () => {
+    const body = JSON.stringify({ exportedAt: new Date().toISOString(), tick: sim.tick, entries: sim.log }, null, 2);
+    const url = URL.createObjectURL(new Blob([body], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `simworld-log-tick-${sim.tick}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
   // Build label in the panel header. Silent if the server has no version to report.
   fetch('/version').then((r) => r.json()).then((v) => {
     if (v.version != null) $('version').textContent = `v${v.version} · ${v.commit}`;

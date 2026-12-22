@@ -167,6 +167,14 @@ export function remember(sim, entry) {
   if (memory.length > MEMORY_LIMIT) memory.splice(0, memory.length - MEMORY_LIMIT);
 }
 
+// Decision log: one entry per decision, kept to the most recent LOG_LIMIT.
+export const LOG_LIMIT = 200;
+
+export function logEntry(sim, entry) {
+  sim.log.push(entry);
+  if (sim.log.length > LOG_LIMIT) sim.log.splice(0, sim.log.length - LOG_LIMIT);
+}
+
 export function findObject(world, id) {
   return world.objects.find((o) => o.id === id);
 }
