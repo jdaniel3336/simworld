@@ -43,6 +43,11 @@ export function fromSaveObject(save) {
       longTerm: Array.isArray(c.longTerm) ? c.longTerm : [],
       questions: Array.isArray(c.questions) ? c.questions : [],
       reflections: Array.isArray(c.reflections) ? c.reflections : [],
+      desires: Array.isArray(c.desires) ? c.desires : [],
+      intentions: Array.isArray(c.intentions) ? c.intentions : [],
+      interests: c.interests && typeof c.interests === 'object' ? c.interests : {},
+      nextDesireId: Number.isInteger(c.nextDesireId) ? c.nextDesireId : 1,
+      nextIntentionId: Number.isInteger(c.nextIntentionId) ? c.nextIntentionId : 1,
       reflection: c.reflection && typeof c.reflection === 'object'
         ? { upTo: Number.isFinite(c.reflection.upTo) ? c.reflection.upTo : -1, attemptAt: Number.isFinite(c.reflection.attemptAt) ? c.reflection.attemptAt : -1e9 }
         : { upTo: -1, attemptAt: -1e9 },
