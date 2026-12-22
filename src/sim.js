@@ -112,6 +112,13 @@ function reconstruct(prev, endKey, startKey) {
   return steps;
 }
 
+// Awareness milestones: the text is perceived when the level is first reached.
+export const MILESTONES = [
+  [0.25, (attr, kind) => `You are beginning to notice the ${attr} of the ${kind}.`],
+  [0.5, (attr, kind) => `You have come to understand the ${attr} of the ${kind} well.`],
+  [0.75, (attr, kind) => `You are close to fully understanding the ${attr} of the ${kind}.`],
+];
+
 // Awareness: compounding growth while focused, slow decay otherwise.
 export function updateAwareness(obj, attr, focused) {
   const a = obj.awareness[attr] ?? 0;
@@ -298,9 +305,18 @@ export function step(sim) {
       const isFocus = focused && c.focus.attr === attr && c.path.length === 0;
       const before = obj.awareness[attr];
       updateAwareness(obj, attr, isFocus);
-      if (isFocus && before < 0.5 && obj.awareness[attr] >= 0.5) {
-        queuePerception(sim, `You have come to understand the ${attr} of the ${obj.kind} well.`);
-        remember(sim, { tick: sim.tick, object: obj.id, kind: obj.kind, attr });
+      if (isFocus) {
+        // Each milestone is announced once per object and attribute, the first time it is reached.
+        obj.reached = obj.reached ?? {};
+        for (const [level, text] of MILESTONES) {
+          const key = `${attr}@${level}`;
+          if (before < level && obj.awareness[attr] >= level && !obj.reached[key]) {
+            obj.reached[key] = true;
+            c.focus.progressed = true;
+            queuePerception(sim, text(attr, obj.kind));
+            if (level === 0.5) remember(sim, { tick: sim.tick, object: obj.id, kind: obj.kind, attr });
+          }
+        }
       }
     }
   }
@@ -313,6 +329,9 @@ export function step(sim) {
       c.focus = null;
       const level = obj ? obj.awareness[done.attr].toFixed(2) : '?';
       recordOutcome(sim, `focus ${done.objectId}`, `finished; ${done.attr} awareness is ${level}`);
+      if (!done.progressed) {
+        queuePerception(sim, `Nothing new came of studying the ${done.attr} of the ${obj ? obj.kind : 'thing'}.`);
+      }
     }
   }
 

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createSim, step, enqueueAction, queuePerception, updateAwareness, findPath,
   validateAction, snapshot, sendUserMessage, findObject, ACTION_START_DELAY,
-  PERCEPTION_DELAY, AWARE_RATE, CABIN, remember, MEMORY_LIMIT, MEMORY_IN_SNAPSHOT, createWorld, applyAction, recordDecision, repeatRun, DECISION_HISTORY,
+  PERCEPTION_DELAY, AWARE_RATE, CABIN, remember, MEMORY_LIMIT, MEMORY_IN_SNAPSHOT, createWorld, applyAction, recordDecision, MILESTONES, repeatRun, DECISION_HISTORY,
 } from '../src/sim.js';
 
 test('awareness grows faster the longer focus lasts (compounding)', () => {
@@ -196,4 +196,26 @@ test('the decision history is capped', () => {
   const sim = createSim(7);
   for (let i = 0; i < DECISION_HISTORY + 4; i++) recordDecision(sim, `t${i}`, [{ type: 'wait' }]);
   assert.equal(sim.decisions.length, DECISION_HISTORY);
+});
+
+test('awareness announces 25%, 50% and 75% once each while studying', () => {
+  const sim = createSim(7);
+  const tree = sim.world.objects.find((o) => o.kind === 'tree');
+  sim.character.x = tree.x; sim.character.y = tree.y - 1;
+  sim.character.focus = { objectId: tree.id, attr: 'shape', ticksLeft: 9999 };
+  for (let i = 0; i < 400 && tree.awareness.shape < 0.8; i++) step(sim);
+  for (let i = 0; i <= PERCEPTION_DELAY; i++) step(sim); // let the last announcement arrive
+  const milestoneTexts = sim.perceptions.filter((t) => /beginning to notice|understand|fully understanding/.test(t));
+  assert.equal(milestoneTexts.length, 3, 'one announcement per level');
+  assert.match(milestoneTexts[0], /beginning to notice/);
+  assert.match(milestoneTexts[2], /fully understanding/);
+});
+
+test('a focus session that reaches no milestone says nothing new came of it', () => {
+  const sim = createSim(7);
+  const tree = sim.world.objects.find((o) => o.kind === 'tree');
+  sim.character.x = tree.x; sim.character.y = tree.y - 1;
+  applyAction(sim, { type: 'focus', target: tree.id, attr: 'leaves', ticks: 2 });
+  for (let i = 0; i < 5; i++) step(sim);
+  assert.ok(sim.perceptions.some((t) => /Nothing new came of studying the leaves/.test(t)));
 });
