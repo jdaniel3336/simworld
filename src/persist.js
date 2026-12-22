@@ -25,6 +25,12 @@ export function fromSaveObject(save) {
   }
   return {
     ...s,
+    // Saves from before a field existed get an empty value, so the snapshot never sees undefined.
+    character: {
+      ...c,
+      memory: Array.isArray(c.memory) ? c.memory : [],
+      outcomes: Array.isArray(c.outcomes) ? c.outcomes : [],
+    },
     lastDecisionTick: s.lastDecisionTick == null ? -Infinity : s.lastDecisionTick,
   };
 }

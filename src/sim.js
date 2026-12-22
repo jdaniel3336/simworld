@@ -132,6 +132,7 @@ export function createCharacter() {
     resting: 0,
     thought: 'Where am I? The air smells of pine and the cabin door is open.',
     memory: [],
+    outcomes: [],       // recent results of actions: { tick, action, result }
   };
 }
 
@@ -175,34 +176,50 @@ export function logEntry(sim, entry) {
   if (sim.log.length > LOG_LIMIT) sim.log.splice(0, sim.log.length - LOG_LIMIT);
 }
 
+// Results of recent actions, so the AI can see what happened to what it asked for.
+export const OUTCOME_LIMIT = 10;
+
+export function recordOutcome(sim, action, result) {
+  const list = sim.character.outcomes;
+  list.push({ tick: sim.tick, action, result });
+  if (list.length > OUTCOME_LIMIT) list.splice(0, list.length - OUTCOME_LIMIT);
+}
+
 export function findObject(world, id) {
   return world.objects.find((o) => o.id === id);
 }
 
 // Resolve a target object id to a tile the character can stand next to.
+// Returns a short result the AI can read: 'on the way', or why the move did not start.
 function startMove(sim, action) {
   const c = sim.character;
   let target;
   if (action.target) {
     const obj = findObject(sim.world, action.target);
-    if (!obj) return;
+    if (!obj) return 'target not found';
+    if (Math.abs(obj.x - c.x) + Math.abs(obj.y - c.y) <= 1) return 'already next to it';
     target = { x: obj.x, y: obj.y, allowBlocked: true };
   } else if (Number.isFinite(action.x) && Number.isFinite(action.y)) {
+    if (c.x === action.x && c.y === action.y) return 'already there';
     target = { x: action.x, y: action.y };
   } else {
-    return;
+    return 'invalid target';
   }
   const path = findPath(sim.world, c, target);
-  if (path) c.path = path;
+  if (!path) return 'no route';
+  c.path = path;
+  return 'on the way';
 }
 
 // Apply one queued action at its start time.
 export function applyAction(sim, action) {
   const c = sim.character;
   switch (action.type) {
-    case 'move':
-      startMove(sim, action);
+    case 'move': {
+      const label = action.target ?? `${action.x},${action.y}`;
+      recordOutcome(sim, `move ${label}`, startMove(sim, action));
       break;
+    }
     case 'focus': {
       const obj = findObject(sim.world, action.target);
       if (!obj) break;
@@ -211,9 +228,12 @@ export function applyAction(sim, action) {
       c.focus = { objectId: obj.id, attr, ticksLeft: Math.max(1, Math.min(60, action.ticks ?? 10)) };
       const adjacent = Math.abs(obj.x - c.x) + Math.abs(obj.y - c.y) <= 1;
       if (!adjacent) {
-        startMove(sim, { target: obj.id });
+        const result = startMove(sim, { target: obj.id });
         // No route to it: drop the focus rather than leave it hanging.
-        if (c.path.length === 0) c.focus = null;
+        if (c.path.length === 0) {
+          c.focus = null;
+          recordOutcome(sim, `focus ${obj.id}`, result);
+        }
       }
       break;
     }
@@ -268,7 +288,13 @@ export function step(sim) {
   // The focus timer only runs while standing still; walking does not use it up.
   if (c.focus && c.path.length === 0) {
     c.focus.ticksLeft--;
-    if (c.focus.ticksLeft <= 0) c.focus = null;
+    if (c.focus.ticksLeft <= 0) {
+      const done = c.focus;
+      const obj = findObject(sim.world, done.objectId);
+      c.focus = null;
+      const level = obj ? obj.awareness[done.attr].toFixed(2) : '?';
+      recordOutcome(sim, `focus ${done.objectId}`, `finished; ${done.attr} awareness is ${level}`);
+    }
   }
 
   // Needs drift; resting restores energy.
@@ -312,6 +338,7 @@ export function snapshot(sim) {
     nearby: near,
     recentInbox: sim.inbox.slice(-6),
     memory: c.memory.slice(-MEMORY_IN_SNAPSHOT),
+    outcomes: c.outcomes.slice(-5),
   };
 }
 

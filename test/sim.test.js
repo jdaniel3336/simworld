@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createSim, step, enqueueAction, queuePerception, updateAwareness, findPath,
   validateAction, snapshot, sendUserMessage, findObject, ACTION_START_DELAY,
-  PERCEPTION_DELAY, AWARE_RATE, CABIN, remember, MEMORY_LIMIT, MEMORY_IN_SNAPSHOT, createWorld,
+  PERCEPTION_DELAY, AWARE_RATE, CABIN, remember, MEMORY_LIMIT, MEMORY_IN_SNAPSHOT, createWorld, applyAction,
 } from '../src/sim.js';
 
 test('awareness grows faster the longer focus lasts (compounding)', () => {
@@ -153,4 +153,26 @@ test('snapshot exposes nearby objects and their awareness for the AI', () => {
   assert.ok(snap.nearby.length > 0);
   assert.ok(snap.nearby.every((o) => typeof o.id === 'string' && o.awareness));
   assert.ok(snap.position.elevation >= 0);
+});
+
+test('moves record why they did or did not start', () => {
+  const sim = createSim(7);
+  const tree = sim.world.objects.find((o) => o.kind === 'tree');
+  applyAction(sim, { type: 'move', x: sim.character.x, y: sim.character.y });
+  applyAction(sim, { type: 'move', target: 'nope' });
+  applyAction(sim, { type: 'move', x: tree.x, y: tree.y });
+  const results = sim.character.outcomes.map((o) => o.result);
+  assert.deepEqual(results, ['already there', 'target not found', 'no route']);
+});
+
+test('a finished focus records its result, and the snapshot shows recent outcomes', () => {
+  const sim = createSim(7);
+  const tree = sim.world.objects.find((o) => o.kind === 'tree');
+  sim.character.x = tree.x; sim.character.y = tree.y - 1;
+  applyAction(sim, { type: 'focus', target: tree.id, attr: 'bark', ticks: 2 });
+  for (let i = 0; i < 5; i++) step(sim);
+  const last = sim.character.outcomes.at(-1);
+  assert.equal(last.action, `focus ${tree.id}`);
+  assert.match(last.result, /^finished; bark awareness is /);
+  assert.ok(snapshot(sim).outcomes.length >= 1);
 });
