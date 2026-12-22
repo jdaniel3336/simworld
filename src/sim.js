@@ -11,9 +11,6 @@ export const AWARE_DECAY = 0.002; // decay per tick when not focused
 export const ACTION_START_DELAY = 2; // ticks before an action begins
 export const PERCEPTION_DELAY = 3;   // ticks before a result is perceived
 
-let idCounter = 0;
-const nextId = (prefix) => `${prefix}${++idCounter}`;
-
 // Deterministic PRNG so worlds are reproducible in tests.
 export function makeRng(seed = 1) {
   let s = seed >>> 0;
@@ -33,6 +30,9 @@ export function elevationAt(x, y) {
 
 export function createWorld(seed = 7) {
   const rng = makeRng(seed);
+  // Ids are numbered per world, so the same seed always produces the same ids.
+  let idCounter = 0;
+  const nextId = (prefix) => `${prefix}${++idCounter}`;
   const tiles = [];
   for (let y = 0; y < GRID; y++) {
     const row = [];
